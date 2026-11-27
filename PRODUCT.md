@@ -12,7 +12,7 @@ Primary: the bot's owner (mockcomic) and friends in one personal Discord server 
 
 ## Product Purpose
 
-A self-hosted Discord music + utility bot (45 commands: playback, playlists, saved queues, soundboard, moderation, welcome/auto-role, reminders, stream watch). Success = the owner and friends get reliable, low-fuss music and light moderation in their own server, on the owner's own hardware, without third-party bot services holding their queue or data.
+A self-hosted Discord music + utility bot (50 commands: playback, playlists, saved queues, soundboard, moderation, welcome/auto-role, reminders, stream watch). Success = the owner and friends get reliable, low-fuss music and light moderation in their own server, on the owner's own hardware, without third-party bot services holding their queue or data.
 
 ## Positioning
 
@@ -40,7 +40,7 @@ Name: MockBot (MockBot#3003). Voice: terse, warm, emoji-led status lines (`✅`,
 
 ## Evidence on Hand
 
-- Live command surface: 45 commands with slash + prefix parity (`commands/`).
+- Live command surface: 50 commands with slash + prefix parity (`commands/`).
 - Portal code with a documented security model (`web/portal.js` header comment).
 - Offline smoke suite (`test/smoke.js`) exercising registry, guards, stores, and music maths.
 - Real usage history in `data/` (play counts, usage stats, feedback) — usable as demo content.

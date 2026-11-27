@@ -93,6 +93,7 @@ await check('loadCommands registry', () => {
         'nowplaying', 'shuffle', 'previous', 'remove', 'clear', 'seek',
         'playlist', 'lyrics', 'autoplay', '247', 'leave', 'voteskip',
         'remind', 'poll', 'stats', 'timeout', 'modlog', 'prefix', 'logs',
+        'userinfo', 'serverinfo', 'roleinfo', 'avatar', 'invite',
     ]) {
         assert.ok(commands.get(name)?.data, `${name} should be registered as a slash command too`);
     }
@@ -1023,6 +1024,91 @@ await check('portal backup restores stores and re-reads them live', async () => 
     } finally {
         portal.close();
     }
+});
+
+await check('utility commands: userinfo, serverinfo, roleinfo, avatar, invite render', async () => {
+    const { Collection } = require('discord.js');
+    const { PermissionFlagsBits } = require('discord.js');
+    const everyone = { id: 'g-util', name: '@everyone', position: 0, permissions: { bitfield: 104324673n, toArray: () => ['ViewChannel', 'SendMessages'] } };
+    const djRole = { id: '1'.repeat(18), name: 'DJ', position: 5, hoist: true, mentionable: false, managed: false, color: 0x00ff00, hexColor: '#00ff00', createdTimestamp: 1_700_00_000_000, members: { size: 3 }, permissions: { bitfield: PermissionFlagsBits.ManageMessages, toArray: () => ['ManageMessages'] } };
+    const user = {
+        id: '2'.repeat(18), username: 'someone', tag: 'someone#0001', discriminator: '0001',
+        displayName: 'Someone', bot: false, pending: false,
+        createdTimestamp: 1_600_000_000_000,
+        displayAvatarURL: () => 'https://cdn.discordapp.com/embed/avatars/0.png',
+    };
+    const member = {
+        user, voice: { channel: null }, nickname: 'Sam', pending: false,
+        joinedTimestamp: 1_650_000_000_000, communicationDisabledUntilTimestamp: null,
+        roles: {
+            cache: new Collection([[everyone.id, everyone], [djRole.id, djRole]]),
+            highest: djRole,
+        },
+        permissions: everyone.permissions,
+    };
+    const guild = {
+        id: 'g-util', name: 'Util Guild', memberCount: 100, createdTimestamp: 1_500_000_000_000,
+        description: 'a test server', vanityURLCode: null, premiumTier: 1, premiumSubscriptionCount: 2,
+        explicitContentFilter: 1, verificationLevel: 1, verificationSystemChannel: null,
+        iconURL: () => 'https://cdn.discordapp.com/embed/avatars/1.png',
+        channels: { cache: new Collection([['c1', { id: 'c1', type: 0 }], ['v1', { id: 'v1', type: 2 }]]) },
+        roles: { cache: new Collection([[everyone.id, everyone], [djRole.id, djRole]]) },
+        members: {
+            cache: new Collection([['m1', member]]),
+            me: { joinedTimestamp: 1_660_000_000_000 },
+            fetch: async id => (id === user.id ? member : null),
+        },
+        fetchOwner: async () => ({ id: '3'.repeat(18) }),
+    };
+    let payload = null;
+    const base = {
+        guild, user, member, isSlash: false,
+        option: () => undefined,
+        config: { prefix: '!' },
+        reply: async p => { payload = p; return p; },
+    };
+
+    const userinfo = require('../commands/userinfo');
+    await userinfo.execute({ ...base, args: [`<@${user.id}>`], message: null });
+    let text = JSON.stringify(payload);
+    assert.match(text, /someone#0001/, 'userinfo shows the tag');
+    assert.match(text, /<t:1650000000/, 'userinfo renders join date as a Discord timestamp');
+    assert.match(text, /<@&1{18}>/, 'userinfo lists the DJ role');
+    assert.ok(text.includes('Roles'), 'roles section present');
+    assert.ok(!text.includes(everyone.id), '@everyone is excluded from the role list');
+    await userinfo.execute({ ...base, args: [], message: null });
+    assert.match(JSON.stringify(payload), /someone#0001/, 'no argument falls back to the invoker');
+    // Permission formatting: Administrator collapses the list.
+    assert.equal(userinfo.formatPerms({ permissions: { bitfield: PermissionFlagsBits.Administrator, toArray: () => ['Administrator', 'Everything'] } }), 'Administrator');
+
+    const serverinfo = require('../commands/serverinfo');
+    await serverinfo.execute({ ...base, args: [] });
+    text = JSON.stringify(payload);
+    assert.match(text, /Util Guild/, 'serverinfo names the guild');
+    assert.match(text, /<t:1500000000/, 'guild creation as timestamp');
+    assert.match(text, /<t:1660000000/, 'bot join age ("server uptime") as timestamp');
+    assert.match(text, /tier 1/, 'boost tier shown');
+
+    const roleinfo = require('../commands/roleinfo');
+    await roleinfo.execute({ ...base, args: ['DJ'] });
+    text = JSON.stringify(payload);
+    assert.match(text, /@DJ/, 'roleinfo by exact name');
+    assert.match(text, /#00ff00/, 'role colour shown');
+    assert.match(text, /manage messages/i, 'role permissions humanised');
+    payload = null;
+    await roleinfo.execute({ ...base, args: ['NoSuchRole'] });
+    assert.match(payload, /No role/, 'unknown role explains itself');
+
+    const avatar = require('../commands/avatar');
+    await avatar.execute({ ...base, args: [], client: { users: { fetch: async () => user } }, channel: {} });
+    assert.match(JSON.stringify(payload), /https:\/\/cdn\.discordapp\.com\/embed\/avatars\/0\.png/, 'avatar posts the url');
+
+    const invite = require('../commands/invite');
+    await invite.execute({ ...base, args: [], channel: { id: 'c1', createInvite: async () => ({ url: 'https://discord.gg/abc' }) } });
+    assert.match(payload, /discord\.gg\/abc/, 'invite posts the created link');
+    payload = null;
+    await invite.execute({ ...base, args: [], channel: { id: 'c1', createInvite: async () => { throw new Error('missing perms'); } } });
+    assert.match(payload, /Create Invite/, 'a missing permission names the permission');
 });
 
 // --- v3.2: duration grammar -----------------------------------------------------
