@@ -1,6 +1,7 @@
 const http = require('node:http');
 const https = require('node:https');
 const fs = require('node:fs');
+const path = require('node:path');
 const crypto = require('node:crypto');
 
 /**
@@ -24,13 +25,17 @@ const crypto = require('node:crypto');
  *     then the audit log names who changed what.
  *   - Sessions are in-memory random 32-byte tokens in an HttpOnly,
  *     SameSite=Strict cookie, sliding 12h expiry, capped count, bound to a
- *     hash of the user agent (a stolen cookie from another browser is dead).
+ *     hash of the user agent when the login carried one (a stolen cookie
+ *     presented by a different UA is dead; UA-less clients skip the check).
  *   - Every state-changing POST needs the CSRF token issued with the session
- *     in an X-CSRF-Token header — SameSite is the first wall, this is the second.
- *   - Login is throttled per source address and the throttle itself grows;
- *     API mutations are rate-limited too.
+ *     in an X-CSRF-Token header — SameSite is the first wall, this is the
+ *     second. Login/logout use a double-submit cookie for the same reason.
+ *   - Login is throttled per source address and API mutations are
+ *     rate-limited too; both maps are swept, and WEB_TRUST_PROXY=1 reads the
+ *     client address from X-Forwarded-For behind a proxy.
  *   - WEB_ALLOWLIST (comma-separated address prefixes, e.g. "127.,192.168.0.")
- *     hard-gates which addresses may reach the portal at all.
+ *     hard-gates which addresses may reach the portal at all. Prefixes match
+ *     on octet boundaries: "192.168.1" admits 192.168.1.0/24, not 192.168.12.34.
  *   - WEB_TLS_CERT/WEB_TLS_KEY serve HTTPS directly and flip the cookie
  *     `Secure` flag (WEB_SECURE=1 forces the flag behind a TLS proxy).
  *   - CSP locks the page down: no external resources, inline styles/scripts
@@ -700,9 +705,9 @@ function settingsBusy() {
     if (ta && ta.value !== ta.getAttribute('data-loaded')) return true;
     return false;
 }
-async function loadSettings() {
+async function loadSettings(force) {
     var data = await get('/api/settings');
-    if (settingsBusy()) return;
+    if (!force && settingsBusy()) return;
     var form = clear($('settingsForm'));
     data.schema.forEach(function (item) {
         var row = el('div', null, 'row');
@@ -722,7 +727,13 @@ async function loadSettings() {
         if (item.overridden) row.appendChild(el('span', 'overridden', 'badge on'));
         if (item.hint) row.appendChild(el('span', item.hint, 'muted'));
         input.addEventListener('change', function () {
-            var value = item.type === 'bool' ? input.checked : (item.type === 'int' ? Number(input.value) : input.value);
+            var value;
+            if (item.type === 'bool') value = input.checked;
+            else if (item.type === 'int') {
+                // An emptied number box means "revert to config.json" (null),
+                // not 0 — Number('') === 0 silently turned cooldowns off.
+                value = input.value === '' ? null : Number(input.value);
+            } else value = input.value;
             post('/api/settings', { path: item.path, value: value }).then(loadSettings).catch(function (e) {
                 input.blur(); // drop focus so the re-sync rebuild can run
                 loadSettings().catch(toastError);
@@ -740,7 +751,16 @@ async function loadSettings() {
     form.appendChild(ta);
     var rolesBtn = el('button', 'Save roles', 'act');
     once(rolesBtn, async function () {
-        await post('/api/settings', { path: 'reactionRoles.roles', value: ta.value });
+        try {
+            await post('/api/settings', { path: 'reactionRoles.roles', value: ta.value });
+        } catch (e) {
+            // A rejected save left the textarea dirty, so settingsBusy()
+            // stayed true forever and the tab never re-synced to the server.
+            // Force the rebuild (dropping the refused edits) and say so.
+            loadSettings(true).catch(toastError);
+            toastError(e);
+            return;
+        }
         loadSettings().catch(toastError);
     });
     form.appendChild(rolesBtn);
@@ -872,7 +892,7 @@ function dashboardPage(csrf) {
 <body data-csrf="${esc(csrf)}">
 <header>
 <h1>MockBot admin</h1>
-<form method="post" action="/logout"><button class="act sec" type="submit">Log out</button></form>
+<form method="post" action="/logout"><input type="hidden" name="csrf" value="${esc(csrf)}"><button class="act sec" type="submit">Log out</button></form>
 </header>
 <nav role="tablist">
 <button id="nav-overview" type="button" role="tab" class="on" aria-selected="true" tabindex="0" aria-controls="tab-overview">Overview</button>
@@ -974,7 +994,13 @@ function buildStatus({ client, distube, commands, commandToggles, usage, playHis
             top: usage ? usage.top(null, 15) : [],
         },
         history: {
-            recent: playHistory ? playHistory.recentPlays(15) : [],
+            recent: playHistory ? playHistory.recentPlays(15).map(r => ({
+                ...r,
+                // Only http(s) may become a clickable link: a persisted
+                // javascript:/data: URL from a plugin-provided song.url would
+                // otherwise be an executable same-origin navigation.
+                url: typeof r?.url === 'string' && /^https?:/i.test(r.url) ? r.url : null,
+            })) : [],
             mostPlayed: playHistory ? playHistory.top(10, 'plays') : [],
             mostSkipped: playHistory ? playHistory.top(10, 'skips').filter(r => r.skips > 0) : [],
         },
@@ -1002,7 +1028,7 @@ function buildStatus({ client, distube, commands, commandToggles, usage, playHis
                     url: typeof song.url === 'string' ? song.url : null,
                     requestedBy: song.user?.tag ?? song.user?.username ?? song.user?.id ?? null,
                     duration: song.formattedDuration ?? null,
-                    live: Boolean(song.live),
+                    live: Boolean(song.isLive), // DisTube exposes isLive, not live
                 } : null,
                 volume: Number.isFinite(queue.volume) ? queue.volume : null,
                 repeatMode: REPEAT_LABELS[queue.repeatMode] ?? 'off',
@@ -1110,7 +1136,9 @@ async function startPortal(options = {}) {
             const name = pair.slice(0, idx).trim();
             const hex = pair.slice(idx + 1).trim().toLowerCase();
             if (!name || !/^[0-9a-f]{64}$/.test(hex)) {
-                log.warn(`[web] WEB_USERS entry for "${name || pair}" is not a 64-char hex sha256; ignored.`);
+                // Never echo the malformed value — it is probably a mangled
+                // sha256 of the password, and this log is portal-readable.
+                log.warn(`[web] WEB_USERS entry for "${name || pair.split(':')[0] || '(unnamed)'}" is not a 64-char hex sha256; ignored.`);
                 continue;
             }
             accounts.set(name, { hash: null, hex });
@@ -1140,11 +1168,36 @@ async function startPortal(options = {}) {
     // this machine. A bad address fails the listen and costs only a log line.
     const bind = String(options.bind ?? env.WEB_BIND ?? '').trim() || DEFAULT_BIND;
 
-    // Optional hard address gate: comma-separated allowed prefixes.
+    // Optional hard address gate: comma-separated address prefixes, matched
+    // on octet/hextet boundaries — "192.168.1" admits 192.168.1.0/24, never
+    // 192.168.12.34 (raw string prefixes silently over-admitted).
     const allowlist = String(env.WEB_ALLOWLIST ?? '')
         .split(',')
         .map(s => s.trim())
         .filter(Boolean);
+    const allowlisted = addr => allowlist.some(prefix => {
+        const ip = String(addr ?? '');
+        if (!ip.startsWith(prefix)) return false;
+        // The prefix must end at an address boundary: full match, a dot
+        // (IPv4 octet), or a colon (IPv6 hextet / zone).
+        const next = ip[prefix.length];
+        return next === undefined || next === '.' || next === ':';
+    });
+
+    // Behind a TLS-terminating or forwarding proxy (WEB_TRUST_PROXY=1), every
+    // socket looks like 127.0.0.1: take the client address from the leftmost
+    // XFF hop instead, or the allowlist and both throttles collapse onto one
+    // shared bucket. Only trust this header from a proxy you point the bot at.
+    const trustProxy = ['1', 'true', 'yes'].includes(String(env.WEB_TRUST_PROXY ?? '').toLowerCase());
+    const clientIp = req => {
+        const sock = String(req.socket.remoteAddress ?? '');
+        if (trustProxy) {
+            const fwd = req.headers['x-forwarded-for'];
+            const first = String(Array.isArray(fwd) ? fwd[0] : fwd ?? '').split(',')[0].trim();
+            if (first) return first;
+        }
+        return sock;
+    };
 
     // TLS: serve https when a cert/key pair is given; WEB_SECURE forces the
     // Secure cookie flag behind a TLS-terminating proxy.
@@ -1179,6 +1232,9 @@ async function startPortal(options = {}) {
         const now = Date.now();
         for (const [token, s] of sessions) if (s.expiry <= now) sessions.delete(token);
         for (const [ip, entry] of loginAttempts) if (now - entry.firstAt > loginWindowMs) loginAttempts.delete(ip);
+        // apiAttempts needs the same sweep or it grows one entry per distinct
+        // source address for the process lifetime (unauthenticated leak).
+        for (const [ip, entry] of apiAttempts) if (now - entry.firstAt > API_WINDOW_MS) apiAttempts.delete(ip);
     }, 60_000);
     sweep.unref(); // never keep the process (or a test run) alive
 
@@ -1195,7 +1251,10 @@ async function startPortal(options = {}) {
             return null;
         }
         // A different browser presenting the same cookie is treated as stolen.
-        if (entry.uaHash && entry.uaHash !== uaHash(req)) {
+        // Only compare when BOTH sides have a UA: an omitted header (curl,
+        // health checks) cannot prove anything and must not destroy the
+        // session — a mismatch requires two real, differing values.
+        if (entry.uaHash && req.headers['user-agent'] && entry.uaHash !== uaHash(req)) {
             sessions.delete(token);
             return null;
         }
@@ -1219,8 +1278,18 @@ async function startPortal(options = {}) {
     const apiAttempts = new Map();
 
     function fail(res, code, message) {
-        res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
-        res.end(message);
+        // JSON like everything else: the client's post() only reads the
+        // message from a JSON body, so a text/plain 400 showed as bare
+        // "HTTP 400" and the real explanation was lost.
+        res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify({ ok: false, error: String(message ?? '') }));
+    }
+
+    function redirect(res, location) {
+        // no-store on 302s too: a cached "session expired -> /login" redirect
+        // served right after a fresh login reads as a login loop.
+        res.writeHead(302, { location, 'cache-control': 'no-store' });
+        return res.end();
     }
 
     function json(res, code, payload) {
@@ -1229,7 +1298,10 @@ async function startPortal(options = {}) {
     }
 
     async function audit(session, action, detail) {
-        await auditLog.record(session?.actor ?? 'admin', action, detail).catch?.(() => {});
+        // A broken audit.log must not block the mutation, but the trail
+        // silently vanishing is worse than a log line saying so.
+        await auditLog.record(session?.actor ?? 'admin', action, detail)
+            .catch(err => log.warn(`[web] audit failed: ${err?.message ?? err}`));
     }
 
     /** Coerce/validate a settings value against SETTINGS_SCHEMA; throws on bad. */
@@ -1313,10 +1385,10 @@ async function startPortal(options = {}) {
         }
         const pathname = url.pathname;
         const method = req.method ?? 'GET';
-        const ip = String(req.socket.remoteAddress ?? '');
+        const ip = clientIp(req);
 
         // Hard address gate (optional).
-        if (allowlist.length && !allowlist.some(prefix => ip.startsWith(prefix))) {
+        if (allowlist.length && !allowlisted(ip)) {
             return fail(res, 403, 'address not allowlisted');
         }
 
@@ -1333,11 +1405,16 @@ async function startPortal(options = {}) {
 
         if (method === 'GET' && pathname === '/login') {
             if (touchSession(req, res)) {
-                res.writeHead(302, { location: '/' });
-                return res.end();
+                return redirect(res, '/');
             }
+            const csrfField = crypto.randomBytes(16).toString('hex');
+            // Double-submit cookie for login CSRF: the form must carry the
+            // token this response planted. SameSite=Strict stops a cross-site
+            // form from sending it back, so forced-login needs same-site
+            // navigation. HttpOnly: the value only ever travels as a field.
+            res.setHeader('set-cookie', `mockbot_login_csrf=${csrfField}; HttpOnly; SameSite=Strict; Path=/; Max-Age=600${secureCookie ? '; Secure' : ''}`);
             res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-            return res.end(loginPage('', crypto.randomBytes(16).toString('hex')));
+            return res.end(loginPage('', csrfField));
         }
 
         if (method === 'POST' && pathname === '/login') {
@@ -1356,15 +1433,26 @@ async function startPortal(options = {}) {
                 return fail(res, err.statusCode ?? 400, err.statusCode === 413 ? 'request body too large' : 'bad request');
             }
             const form = new URLSearchParams(body);
+            // Login CSRF: the hidden field must match the cookie the login
+            // page planted (see GET /login).
+            const intent = parseCookies(req.headers.cookie)['mockbot_login_csrf'];
+            const givenCsrf = String(form.get('csrf') ?? '');
+            if (!intent || !givenCsrf
+                || !crypto.timingSafeEqual(sha256(givenCsrf), sha256(String(intent)))) {
+                return fail(res, 403, 'login form expired — reload it and try again');
+            }
             const name = String(form.get('user') ?? '');
             const given = String(form.get('pass') ?? '');
             const account = accounts.get(name);
-            // Compare against the stored secret even for unknown users so a
-            // wrong name costs the same time as a wrong password.
+            // Compare against a constant probe for unknown users too, so a
+            // wrong name costs the same time as a wrong password (the old
+            // `account &&` short-circuit skipped the work entirely and left
+            // a name-enumeration oracle).
             const probe = account ?? { hash: sha256('\u0000never-matches'), hex: null };
-            const ok = account && (probe.hex
+            const compared = probe.hex
                 ? matchesHexDigest(given, probe.hex)
-                : matchesSecret(given, probe.hash));
+                : matchesSecret(given, probe.hash);
+            const ok = Boolean(account) && compared;
             if (ok) {
                 loginAttempts.delete(ip);
                 let token;
@@ -1375,30 +1463,53 @@ async function startPortal(options = {}) {
                     if (oldest) sessions.delete(oldest[0]);
                 }
                 const csrf = crypto.randomBytes(16).toString('hex');
-                sessions.set(token, { expiry: Date.now() + SESSION_TTL_MS, csrf, uaHash: uaHash(req), actor: name });
-                res.setHeader('set-cookie', sessionCookie(token, SESSION_TTL_MS / 1000));
-                res.writeHead(302, { location: '/' });
+                // Bind to the UA only when the login carried one: hashing an
+                // absent header would store the hash of "" and then any later
+                // request that DOES send a UA (or omits one) trips the
+                // mismatch check and loses the session outright.
+                const hasUa = Boolean(req.headers['user-agent']);
+                sessions.set(token, { expiry: Date.now() + SESSION_TTL_MS, csrf, uaHash: hasUa ? uaHash(req) : null, actor: name });
+                res.setHeader('set-cookie', [
+                    sessionCookie(token, SESSION_TTL_MS / 1000),
+                    // Consume the login-intent cookie.
+                    'mockbot_login_csrf=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0',
+                ]);
+                res.writeHead(302, { location: '/', 'cache-control': 'no-store' });
                 return res.end();
             }
             bumpFailure(loginAttempts, ip, loginWindowMs);
+            const retryCsrf = crypto.randomBytes(16).toString('hex');
+            res.setHeader('set-cookie', `mockbot_login_csrf=${retryCsrf}; HttpOnly; SameSite=Strict; Path=/; Max-Age=600${secureCookie ? '; Secure' : ''}`);
             res.writeHead(401, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-            return res.end(loginPage('wrong username or password', crypto.randomBytes(16).toString('hex')));
+            return res.end(loginPage('wrong username or password', retryCsrf));
         }
 
         if (method === 'POST' && pathname === '/logout') {
+            const logoutSession = touchSession(req, res);
             const token = parseCookies(req.headers.cookie)[COOKIE_NAME];
-            if (token) sessions.delete(token);
+            if (logoutSession) {
+                // Logout CSRF: without this check any cross-site form post
+                // could force a log-out (annoying, and it ate the session
+                // before validating anything).
+                let csrfOk = false;
+                try {
+                    const raw = await readBody(req, MAX_BODY_BYTES);
+                    const given = String(new URLSearchParams(raw).get('csrf') ?? '');
+                    csrfOk = Boolean(given)
+                        && crypto.timingSafeEqual(sha256(given), sha256(logoutSession.csrf));
+                } catch { csrfOk = false; }
+                if (!csrfOk) return fail(res, 403, 'missing or wrong CSRF token');
+                if (token) sessions.delete(token);
+            }
             res.setHeader('set-cookie', sessionCookie('', 0) + '; Expires=Thu, 01 Jan 1970 00:00:00 GMT');
-            res.writeHead(302, { location: '/login' });
-            return res.end();
+            return redirect(res, '/login');
         }
 
         // Everything below needs a live session.
         const session = touchSession(req, res);
         if (!session) {
             if (pathname.startsWith('/api/')) return fail(res, 401, 'unauthorized');
-            res.writeHead(302, { location: '/login' });
-            return res.end();
+            return redirect(res, '/login');
         }
 
         // CSRF: every JSON mutation carries the token issued with the session.
@@ -1530,7 +1641,7 @@ async function startPortal(options = {}) {
                         if (queue) {
                             const song = queue.songs?.[0];
                             selected.music = {
-                                playing: song ? { name: String(song.name ?? 'unknown'), duration: song.formattedDuration ?? null, live: Boolean(song.live) } : null,
+                                playing: song ? { name: String(song.name ?? 'unknown'), duration: song.formattedDuration ?? null, live: Boolean(song.isLive) } : null,
                                 volume: Number.isFinite(queue.volume) ? queue.volume : null,
                                 repeatMode: REPEAT_LABELS[queue.repeatMode] ?? 'off',
                                 queued: Math.max(0, (queue.songs?.length ?? 1) - 1),
@@ -1648,9 +1759,14 @@ async function startPortal(options = {}) {
                 }
                 const on = body.on === null || body.on === undefined ? null : Boolean(body.on);
                 if (gid === null) {
-                    commandToggles.setGlobal(name, on !== false);
+                    // Globally there is no "inherit" — the toggle IS the
+                    // source of truth. An explicit null was a foot-gun that
+                    // silently enabled while the audit line said "inherit".
+                    if (on === null) return fail(res, 400, 'global toggle needs an explicit on/off (null = inherit is guild-only)');
+                    commandToggles.setGlobal(name, on);
                 } else {
-                    commandToggles.setGuild(gid, name, on, { ownerOnly: Boolean(cmd.ownerOnly) });
+                    if (cmd.ownerOnly) return fail(res, 400, 'owner-only commands ignore per-guild overrides');
+                    commandToggles.setGuild(gid, name, on);
                 }
                 const sync = await resync();
                 await audit(session, 'toggle', `${name} ${gid ? `guild ${gid}` : 'global'} -> ${on === null ? 'inherit' : on ? 'on' : 'off'}`);
@@ -1735,11 +1851,29 @@ async function startPortal(options = {}) {
                 const restored = [];
                 for (const [name, value] of Object.entries(stores)) {
                     const file = allowed[name];
-                    if (!file || value === null) continue;
+                    // A store exported as null (missing/corrupt then) must
+                    // still roll back: write an empty document of the right
+                    // shape instead of skipping, or newer data survives the
+                    // restore of an older backup.
+                    if (!file) continue;
+                    const doc = value === null
+                        ? (name === 'guilds.json' ? { guilds: {} }
+                            : name === 'playlists.json' ? { playlists: {} }
+                            : name === 'watch.json' ? { watchers: [], online: {} }
+                            : {})
+                        : value;
+                    if (name === 'runtime-config.json') {
+                        // Same whitelist the live set() enforces: drop keys
+                        // that are not plain dot-paths so a crafted backup
+                        // cannot inject arbitrary config.
+                        for (const key of Object.keys(doc)) {
+                            if (!/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$/i.test(String(key))) delete doc[key];
+                        }
+                    }
                     try {
                         fs.mkdirSync(path.dirname(file), { recursive: true });
                         const tmp = `${file}.tmp`;
-                        fs.writeFileSync(tmp, JSON.stringify(value, null, 4), 'utf8');
+                        fs.writeFileSync(tmp, JSON.stringify(doc, null, 4), 'utf8');
                         fs.renameSync(tmp, file);
                         restored.push(name);
                     } catch (err) {
@@ -1747,10 +1881,22 @@ async function startPortal(options = {}) {
                     }
                 }
                 // Re-read the stores we just overwrote so the live process
-                // matches the disk (the stores cache their contents at first use).
-                try { guildSettings.load(); } catch {}
+                // matches the disk (the stores cache their contents at first
+                // use — load() alone returns the stale cache, and the next
+                // write would clobber the restored file).
+                const reloadNotes = [];
+                for (const [mod, label] of [[guildSettings, 'guildSettings'], [playlistsStore, 'playlistsStore'], [liveWatch, 'liveWatch']]) {
+                    try { mod.reload?.(); } catch (err) { reloadNotes.push(`${label}: ${err.message}`); }
+                }
+                try { runtimeConfig.loadOverrides(); runtimeConfig.apply(); } catch (err) { reloadNotes.push(`runtimeConfig: ${err.message}`); }
                 await audit(session, 'backup', `restored ${restored.join(', ') || 'nothing'}`);
-                return json(res, 200, { ok: true, restored, note: 'restart the bot so every store re-reads the restored files' });
+                return json(res, 200, {
+                    ok: true,
+                    restored,
+                    notes: reloadNotes,
+                    message: reloadNotes.length ? `restored with warnings: ${reloadNotes.join('; ')}` : 'restored',
+                    note: 'stores were re-read in place; restart the bot to be certain',
+                });
             }
 
             return fail(res, 404, 'not found');
@@ -1799,6 +1945,9 @@ async function startPortal(options = {}) {
             loginAttempts.clear();
             apiAttempts.clear();
             server.close();
+            // Browser polls keep a keep-alive socket warm, which would make
+            // close() wait forever; drop them so tests/shutdown tear down.
+            server.closeAllConnections?.();
         },
     };
 }

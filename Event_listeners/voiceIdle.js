@@ -18,9 +18,10 @@ module.exports = function setupVoiceIdle(client, { distube, config } = {}) {
         const seconds = Number(config?.music?.leaveOnEmptyAfterSeconds ?? 90);
         return Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
     };
-    if (currentSeconds() <= 0) return { timers: new Map(), disabled: true };
-
-    const seconds = currentSeconds();
+    // Register the listeners even when the timeout is 0 at boot: arm() below
+    // re-reads the live value, so the portal can enable the watcher at
+    // runtime without a restart (previously a 0 boot disabled it forever).
+    const seconds = currentSeconds() || 90; // fallback length, unused by arm()
     /** @type {Map<string, NodeJS.Timeout>} */
     const timers = new Map();
 

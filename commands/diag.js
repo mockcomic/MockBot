@@ -153,26 +153,38 @@ module.exports = {
 
             const vch = ctx.member?.voice?.channel;
             if (!vch) return ctx.reply('Join a voice channel first.');
+            // Slash gives 3 s before "didn't respond" — the tone test needs
+            // up to 30, so defer first and edit the result in.
+            await ctx.defer?.();
             const conn = joinVoiceChannel({
                 channelId: vch.id,
                 guildId: ctx.guild.id,
                 adapterCreator: ctx.guild.voiceAdapterCreator,
                 selfDeaf: false,
             });
-            await entersState(conn, VoiceConnectionStatus.Ready, 20_000);
+            let result;
+            try {
+                await entersState(conn, VoiceConnectionStatus.Ready, 20_000);
 
-            const { createAudioPlayer } = require('@discordjs/voice');
-            const player = createAudioPlayer();
-            conn.subscribe(player);
-            const resource = createAudioResource(fs.createReadStream(TONE_FILE), {
-                inputType: StreamType.OggOpus,
-                inlineVolume: true,
-            });
-            player.play(resource);
-            await entersState(player, AudioPlayerStatus.Playing, 10_000);
-            await entersState(player, AudioPlayerStatus.Idle, 20_000).catch(() => {});
-            conn.destroy();
-            return ctx.reply(`✅ Test tone finished (bytesRead=${resource.playbackStream?.bytesRead ?? '?'}). Did you hear a 6s beep?`);
+                const { createAudioPlayer } = require('@discordjs/voice');
+                const player = createAudioPlayer();
+                conn.subscribe(player);
+                const resource = createAudioResource(fs.createReadStream(TONE_FILE), {
+                    inputType: StreamType.OggOpus,
+                    inlineVolume: true,
+                });
+                player.play(resource);
+                await entersState(player, AudioPlayerStatus.Playing, 10_000);
+                await entersState(player, AudioPlayerStatus.Idle, 20_000).catch(() => {});
+                result = `✅ Test tone finished (bytesRead=${resource.playbackStream?.bytesRead ?? '?'}). Did you hear a 6s beep?`;
+            } catch (err) {
+                // A join/play timeout used to skip conn.destroy() and strand
+                // the connection; every exit path hangs up now.
+                result = `❌ Voice test failed: ${err.message}`;
+            } finally {
+                conn.destroy();
+            }
+            return ctx.reply(result);
         }
 
         return ctx.reply(`\`\`\`${snapshot(ctx)}\`\`\``);

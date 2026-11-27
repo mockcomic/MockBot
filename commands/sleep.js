@@ -76,14 +76,18 @@ module.exports = {
         if (raw === 'queue' || raw === 'end') {
             cancel(guildId);
             if (!queue) return ctx.reply('Nothing is playing — `sleep <minutes>` sets a timer anyway.');
-            // A one-shot finish listener (cancellable via cancel()). Kept in
-            // the same map so both timer kinds live in one place.
+            // A cancellable finish listener (cancel() removes it). Kept in the
+            // same map so both timer kinds live in one place. It must be a
+            // `on`/self-removing listener, NOT `once`: with `once`, another
+            // guild's finish consumes the listener on its wrong-guild early
+            // return and this timer silently never fires.
             const finishOnce = q => {
                 if (q.id !== guildId) return;
+                ctx.distube.off('finish', finishOnce);
                 timers.delete(String(guildId));
                 disconnect(ctx.distube, q, guildId).catch(() => {});
             };
-            ctx.distube.once('finish', finishOnce);
+            ctx.distube.on('finish', finishOnce);
             timers.set(String(guildId), { timer: null, finishOnce, distube: ctx.distube, until: Infinity });
             return ctx.reply('😴 I will leave when this queue ends.');
         }

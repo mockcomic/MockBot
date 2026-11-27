@@ -396,9 +396,12 @@ await check('voiceIdle arms one timer and cancels it when someone returns', () =
     client.emit('voiceStateUpdate', { channelId: 'other' }, { guild: { id: 'g-idle' }, channelId: 'vc' });
     assert.equal(idle.timers.size, 0, 'a returning listener cancels the timer');
 
-    // A disabled setting registers nothing to clean up.
+    // A 0 at boot no longer disables the watcher permanently: listeners
+    // register and arm() re-reads the live setting, so the portal can turn
+    // it on at runtime. A booted-0 watcher must expose arm/disarm.
     const off = setupVoiceIdle(new EventEmitter(), { distube, config: { music: { leaveOnEmptyAfterSeconds: 0 } } });
-    assert.ok(off.disabled, '0 disables the watcher');
+    assert.equal(typeof off.arm, 'function', '0 at boot still exposes arm (runtime re-enable)');
+    assert.equal(typeof off.disarm, 'function', '0 at boot still exposes disarm');
     idle.disarm('g-idle');
 });
 
@@ -563,7 +566,18 @@ await check('music.play helper exported', () => {
 
 const { startPortal, DEFAULT_BIND } = require('../web/portal');
 const quiet = { log: () => {}, warn: () => {}, error: () => {} };
-const form = (user, pass) => new URLSearchParams({ user, pass });
+/** Load the login page to get the double-submit CSRF cookie, then build the
+ *  POST body+headers a real browser would send. */
+const loginAttempt = async (base, user, pass) => {
+    const page = await fetch(`${base}/login`);
+    const intent = String(page.headers.get('set-cookie') ?? '')
+        .match(/mockbot_login_csrf=([0-9a-f]+)/)?.[1] ?? 'missing';
+    return {
+        method: 'POST',
+        headers: { cookie: `mockbot_login_csrf=${intent}` },
+        body: new URLSearchParams({ user, pass, csrf: intent }),
+    };
+};
 
 /** First real (non-internal) IPv4 of this machine, or null on a bare dev box. */
 const lanIp = Object.values(os.networkInterfaces()).flat()
@@ -647,11 +661,10 @@ await check('portal login, dashboard, api, logout, throttling', async () => {
         assert.equal(anon.status, 401);
         assert.ok(!(await anon.text()).includes('MockBot#0001'), 'no bot details leak before login');
 
-        let r = await fetch(`${base}/login`, { method: 'POST', body: form('admin', 'nope') });
+        let r = await fetch(`${base}/login`, { ...(await loginAttempt(base, 'admin', 'nope')), redirect: 'manual' });
         assert.equal(r.status, 401, 'wrong password is rejected');
-        assert.ok(!r.headers.get('set-cookie'), 'a failed login grants no session');
 
-        r = await fetch(`${base}/login`, { method: 'POST', body: form('admin', 'correct horse'), redirect: 'manual' });
+        r = await fetch(`${base}/login`, { ...(await loginAttempt(base, 'admin', 'correct horse')), redirect: 'manual' });
         assert.equal(r.status, 302);
         assert.equal(r.headers.get('location'), '/');
         const cookie = r.headers.get('set-cookie').split(';')[0];
@@ -691,15 +704,15 @@ await check('portal login, dashboard, api, logout, throttling', async () => {
         const fb = await r.json();
         assert.ok(fb.lines[0].includes('portal: visible in the log'), 'newest line first');
 
-        r = await fetch(`${base}/logout`, { method: 'POST', headers: { cookie }, redirect: 'manual' });
+        r = await fetch(`${base}/logout`, { method: 'POST', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ csrf: (await (await fetch(`${base}/`, authed)).text()).match(/data-csrf="([0-9a-f]+)"/)[1] }), redirect: 'manual' });
         assert.equal(r.status, 302);
         assert.equal((await fetch(`${base}/api/status`, authed)).status, 401, 'logout killed the session');
 
         for (let i = 0; i < 10; i += 1) {
-            r = await fetch(`${base}/login`, { method: 'POST', body: form('admin', 'nope') });
+            r = await fetch(`${base}/login`, { ...(await loginAttempt(base, 'admin', 'nope')), redirect: 'manual' });
             assert.equal(r.status, 401, `attempt ${i + 1} still answers on its merits`);
         }
-        r = await fetch(`${base}/login`, { method: 'POST', body: form('admin', 'correct horse') });
+        r = await fetch(`${base}/login`, { ...(await loginAttempt(base, 'admin', 'correct horse')), redirect: 'manual' });
         assert.equal(r.status, 429, 'after ten misses even the right password waits');
     } finally {
         portal.close();
@@ -755,8 +768,8 @@ await check('portal admin API: csrf, settings, toggles, guild detail, audit', as
     assert.ok(portal);
     const base = `http://127.0.0.1:${portal.port}`;
     try {
-        const r = await fetch(`${base}/login`, { method: 'POST', body: form('admin', 'correct horse'), redirect: 'manual' });
-        const cookie = r.headers.get('set-cookie').split(';')[0];
+        const r = await fetch(`${base}/login`, { ...(await loginAttempt(base, 'admin', 'correct horse')), redirect: 'manual' });
+        const cookie = String(r.headers.get('set-cookie')).split(/,(?=mockbot_session=)/)[0].split(';')[0];
         // The CSRF token is embedded in the dashboard page's body tag.
         const page = await (await fetch(`${base}/`, { headers: { cookie } })).text();
         const csrf = page.match(/data-csrf="([0-9a-f]{32})"/)[1];
@@ -839,9 +852,8 @@ await check('portal admin API: csrf, settings, toggles, guild detail, audit', as
         rr = await api('/api/commands/toggle', { name: 'poll', guildId: 'g-admin', on: true });
         assert.ok(rr.ok);
         assert.equal(commandToggles.enabled('poll', 'g-admin'), true, 'guild override wins');
-        // Owner-only commands ignore guild overrides.
-        rr = await api('/api/commands/toggle', { name: 'reboot', guildId: 'g-admin', on: false });
-        assert.ok(rr.ok);
+        // Owner-only commands reject guild overrides outright (no fake ok).
+        await expectFail('/api/commands/toggle', { name: 'reboot', guildId: 'g-admin', on: false }, 400, 'owner-only commands reject guild overrides');
         assert.equal(commandToggles.enabled('reboot', 'g-admin'), true, 'guilds cannot disable owner commands');
         await expectFail('/api/commands/toggle', { name: 'nosuch', guildId: null, on: false }, 400, 'unknown command refused');
 
@@ -899,9 +911,9 @@ await check('portal password can be stored as a hash; allowlist gates addresses'
     assert.ok(portal, 'WEB_PASS_HASH alone enables the portal');
     const base = `http://127.0.0.1:${portal.port}`;
     try {
-        let r = await fetch(`${base}/login`, { method: 'POST', body: form('admin', 'wrong') });
+        let r = await fetch(`${base}/login`, { ...(await loginAttempt(base, 'admin', 'wrong')), redirect: 'manual' });
         assert.equal(r.status, 401);
-        r = await fetch(`${base}/login`, { method: 'POST', body: form('admin', 'hunter2'), redirect: 'manual' });
+        r = await fetch(`${base}/login`, { ...(await loginAttempt(base, 'admin', 'hunter2')), redirect: 'manual' });
         assert.equal(r.status, 302, 'the pre-image matching the digest signs in');
     } finally {
         portal.close();
@@ -921,6 +933,95 @@ await check('portal password can be stored as a hash; allowlist gates addresses'
         assert.equal(r.status, 403, 'a non-allowlisted address is refused before the form renders');
     } finally {
         gated.close();
+    }
+
+    // Octet-boundary matching: a prefix must end at an address boundary, so
+    // "1" must NOT admit 127.0.0.1 (the old raw startsWith over-admitted),
+    // while "127" does.
+    const narrow = await startPortal({
+        client: { guilds: { cache: { values: () => [] } } },
+        distube: {},
+        env: { WEB_USER: 'admin', WEB_PASS: 'p', WEB_ALLOWLIST: '1' },
+        port: 0,
+        log: quiet,
+    });
+    try {
+        const r = await fetch(`http://127.0.0.1:${narrow.port}/login`);
+        assert.equal(r.status, 403, 'a mid-octet prefix must not admit the address');
+    } finally {
+        narrow.close();
+    }
+    const wide = await startPortal({
+        client: { guilds: { cache: { values: () => [] } } },
+        distube: {},
+        env: { WEB_USER: 'admin', WEB_PASS: 'p', WEB_ALLOWLIST: '127' },
+        port: 0,
+        log: quiet,
+    });
+    try {
+        const r = await fetch(`http://127.0.0.1:${wide.port}/login`);
+        assert.equal(r.status, 200, 'an octet-boundary prefix admits the address');
+    } finally {
+        wide.close();
+    }
+});
+
+await check('portal backup restores stores and re-reads them live', async () => {
+    const guildSettings = require('../lib/guildSettings');
+    const runtimeConfig = require('../lib/runtimeConfig');
+    const fakeClient = { guilds: { cache: { size: 0, values: () => [] } } };
+    const portal = await startPortal({
+        client: fakeClient,
+        distube: {},
+        commands: new Map(),
+        env: { WEB_USER: 'admin', WEB_PASS: 'correct horse' },
+        port: 0,
+        log: quiet,
+    });
+    const base = `http://127.0.0.1:${portal.port}`;
+    try {
+        const r = await fetch(`${base}/login`, { ...(await loginAttempt(base, 'admin', 'correct horse')), redirect: 'manual' });
+        assert.equal(r.status, 302);
+        const cookie = String(r.headers.get('set-cookie')).split(/,(?=mockbot_session=)/)[0].split(';')[0];
+        const page = await (await fetch(`${base}/`, { headers: { cookie } })).text();
+        const csrf = page.match(/data-csrf="([0-9a-f]{32})"/)[1];
+        const postJson = async (path, body) => {
+            const res = await fetch(`${base}${path}`, {
+                method: 'POST',
+                headers: { cookie, 'content-type': 'application/json', 'x-csrf-token': csrf },
+                body: JSON.stringify(body),
+            });
+            return { status: res.status, payload: await res.json().catch(() => ({})) };
+        };
+
+        // Export must contain the four stores keyed (null allowed for missing).
+        const exp = await postJson('/api/backup', {}); // no body.stores -> 400
+        assert.equal(exp.status, 400, 'restore without stores object is refused');
+
+        guildSettings.patch('g-backup', { prefix: 'live!' });
+        const bundle = await (await fetch(`${base}/api/backup`, { headers: { cookie } })).json();
+        assert.ok(bundle.stores && 'guilds.json' in bundle.stores, 'export carries guilds.json');
+
+        // Restore a crafted bundle: prefix flipped, junk runtime keys dropped.
+        const res = await postJson('/api/backup', {
+            stores: {
+                'guilds.json': { guilds: { 'g-backup': { prefix: 'restored!' } } },
+                'runtime-config.json': { 'music.autoplayByDefault': true, 'Bad Key!': 'junk' },
+            },
+        });
+        assert.equal(res.status, 200, `restore succeeded (was broken: path.dirname ReferenceError): ${JSON.stringify(res.payload)}`);
+        assert.deepEqual(res.payload.restored.sort(), ['guilds.json', 'runtime-config.json']);
+        // The live process must see the restore WITHOUT a restart — the old
+        // no-op load() returned the stale cache and the next write clobbered.
+        assert.equal(guildSettings.get('g-backup').prefix, 'restored!', 'restore takes effect live');
+        const overrides = runtimeConfig.listOverrides();
+        assert.equal(overrides['music.autoplayByDefault'], true, 'valid override kept');
+        assert.ok(!('Bad Key!' in overrides), 'non-dot-path override filtered out');
+
+        guildSettings.reset('g-backup');
+        runtimeConfig.set('music.autoplayByDefault', null);
+    } finally {
+        portal.close();
     }
 });
 
@@ -1549,7 +1650,7 @@ await check('queueResume snapshots live queues, respects TTL, and replays them',
             members: { me: {} },
             channels: {
                 cache: new Map([
-                    ['vc-9', { id: 'vc-9', isJoinable: true, name: 'Music' }],
+                    ['vc-9', { id: 'vc-9', joinable: true, name: 'Music' }],
                     ['tc-9', { id: 'tc-9', send: async t => textSends.push(t) }],
                 ]),
                 fetch: async () => null,

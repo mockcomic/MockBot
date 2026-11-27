@@ -2,6 +2,9 @@ const { Events } = require('discord.js');
 const settings = require('../lib/guildSettings');
 const modlog = require('../lib/modlog');
 const { clip } = require('../lib/respond');
+const autoplay = require('../lib/autoplay');
+const queueResume = require('../lib/queueResume');
+const liveWatch = require('../lib/liveWatch');
 
 /**
  * Member lifecycle: welcome message, auto-role, and join/leave modlog lines.
@@ -98,6 +101,20 @@ module.exports = function setupGuildLifecycle(client) {
             });
         } catch (err) {
             console.warn(`[welcome] ${err.message}`);
+        }
+    });
+
+    // The bot left (or lost) a guild: drop purely transient per-guild state so
+    // in-memory maps cannot grow without bound over the process lifetime.
+    // guildSettings/commandToggles/usage are deliberately KEPT — they are
+    // on-disk, small, and a re-invite should remember them.
+    client.on(Events.GuildDelete, guild => {
+        try {
+            autoplay.clearGuild(guild.id);
+            queueResume.forget(guild.id);
+            liveWatch.removeAllForGuild(guild.id);
+        } catch (err) {
+            console.warn(`[guildLifecycle] GuildDelete cleanup: ${err.message}`);
         }
     });
 };

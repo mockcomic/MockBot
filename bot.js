@@ -253,10 +253,18 @@ client.on(Events.MessageCreate, async message => {
     if (!name) return;
 
     // Trailing-bang opt-out: `!play! data` runs play with `!data`, which
-    // play() reads as "search and auto-pick, no picker menu".
+    // play() reads as "search and auto-pick, no picker menu". Flag tokens
+    // (--playlist etc.) must survive the re-join: bang the prose, keep the
+    // flags as separate argv entries so parseInvocation still sees them.
     if (name.endsWith('!')) {
         name = name.slice(0, -1);
-        parts.unshift(`!${parts.join(' ')}`.trimEnd());
+        const flags = [];
+        const prose = [];
+        for (const part of parts) {
+            (part === '--playlist' || part === '--direct' ? flags : prose).push(part);
+        }
+        parts.length = 0;
+        parts.push(`!${prose.join(' ')}`.trimEnd(), ...flags);
     }
 
     const cmd = getCommand(name);
@@ -299,7 +307,12 @@ client.on(Events.InteractionCreate, async interaction => {
     // Map slash options onto the same flat args array prefix commands use.
     // Declaration order is kept, so multi-option commands receive their
     // arguments in the order their SlashCommandBuilder lists them.
-    const args = interaction.options.data.map(opt => String(opt.value));
+    // Subcommand/group entries carry no `value` (they'd inject the literal
+    // string "undefined"); their commands read ctx.option() instead, so the
+    // wrapper entries are skipped here.
+    const args = interaction.options.data
+        .filter(opt => !Array.isArray(opt.options))
+        .map(opt => String(opt.value));
 
     await runCommand(cmd, new Context({
         client, distube, config, commands,
@@ -363,16 +376,19 @@ applyAllowedPrivilegedIntents()
         process.exit(1);
     });
 
-// Restart-resilience: systemd stop / `!update` land here as SIGTERM. Snapshot
-// every live queue BEFORE the process goes, so the next boot can resume it
-// (see queueResume.resumeAll in ClientReady). SIGKILL still loses at most the
+// Restart-resilience: systemd stop, pm2 stop/restart and `!update` land here
+// as SIGTERM or SIGINT (pm2's default kill signal is SIGINT!). Snapshot every
+// live queue BEFORE the process goes, so the next boot can resume it (see
+// queueResume.resumeAll in ClientReady). SIGKILL still loses at most the
 // changes since the last add/addList snapshot.
-process.on('SIGTERM', () => {
+function onShutdown(signal) {
     queueResume.markShutdown();
     const n = queueResume.snapshotAll(distube);
     queueResume.persist();
-    console.log(`[queueResume] SIGTERM: snapshotted ${n} queue(s).`);
+    console.log(`[queueResume] ${signal}: snapshotted ${n} queue(s).`);
     process.exit(0);
-});
+}
+process.on('SIGTERM', () => onShutdown('SIGTERM'));
+process.on('SIGINT', () => onShutdown('SIGINT'));
 
 module.exports = { client, distube, config, commands };

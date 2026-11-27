@@ -13,7 +13,16 @@ const REPO_ROOT = path.join(__dirname, '..');
  */
 function run(command, args) {
     return new Promise(resolve => {
-        execFile(command, args, { cwd: REPO_ROOT, windowsHide: true }, (error, stdout, stderr) => {
+        // maxBuffer: the 1 MB default kills the child (ENOBUFS) when a verbose
+        // npm install spews, potentially mid-install. timeout: a hung
+        // `git pull` (network, credentials prompt) must not block forever.
+        execFile(command, args, {
+            cwd: REPO_ROOT,
+            windowsHide: true,
+            maxBuffer: 16 * 1024 * 1024,
+            timeout: 10 * 60_000,
+            killSignal: 'SIGKILL',
+        }, (error, stdout, stderr) => {
             resolve({
                 command: [command, ...args].join(' '),
                 error,
@@ -51,6 +60,7 @@ module.exports = {
 
         const report = [];
         let stashed = false;
+        let popConflict = false;
 
         const status = await run('git', ['status', '--porcelain']);
         if (status.error) {
@@ -69,6 +79,7 @@ module.exports = {
 
         if (stashed) {
             const pop = await run('git', ['stash', 'pop']);
+            popConflict = Boolean(pop.error);
             report.push(pop);
             if (pop.error) {
                 report.push(await run('git', ['stash', 'list']));
@@ -87,16 +98,19 @@ module.exports = {
             .join('\n\n');
 
         const notes = [
-            dirty ? 'Local edits were stashed and restored.' : '',
-            stashed && report.at(-1)?.error ? 'git stash pop failed — your local copy is still in the stash; resolve before the next update.' : '',
+            stashed && !popConflict ? 'Local edits were stashed and restored.' : '',
+            popConflict ? 'git stash pop failed — your local copy is still in the stash; resolve before the next update.' : '',
             depsChanged ? 'Dependencies were reinstalled.' : '',
         ].filter(Boolean).join(' ');
 
         // A clean pull restarts the bot so the new code is live; a failed one
         // leaves the running version untouched. --no-restart stages the pull.
-        const restartable = !pull.error && !stashed && !noRestart;
+        // A successful stash+pop is clean too — only a pop CONFLICT blocks the
+        // restart (the old check keyed on `stashed`, which penalised every
+        // update that merely had local edits).
+        const restartable = !pull.error && !popConflict && !noRestart;
         if (pull.error) notes += ' The pull failed, so nothing changed and the bot was NOT restarted.';
-        else if (stashed) notes += ' The stash pop conflicted, so the bot was NOT restarted — resolve it first.';
+        else if (popConflict) notes += ' The stash pop conflicted, so the bot was NOT restarted — resolve it first.';
         else if (noRestart) notes += ' --no-restart: apply the changes with a manual restart.';
 
         if (!restartable) {
