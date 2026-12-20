@@ -6,6 +6,12 @@
 #                                    when better-sqlite3 loaded; feedback.txt
 #                                    is imported to feedback.txt.imported once)
 #   reaction-roles.json   — menus this bot posted (v2: per-message records)
+#   watch.json            — `watch add` live-stream followers (Twitch/YouTube)
+#   history.json          — play history (recently played, most played/skipped)
+#   queue-resume.json     — queue snapshots so a restart re-queues what was playing
+#   pending-restart.json  — `update`/`reboot` warning record → "back up" announce
+#   sounds/               — soundboard clips (sfx add)
+#   logs/mockbot.log      — persistent file log (+ rotated archives) read by `logs`
 #   guilds.json           — per-guild settings (prefix, 247, autoplay, voteSkip, modlog)
 #   playlists.json        — `playlist save` snapshots, per guild
 #   reminders.json        — pending `remind` entries (absolute timestamps)

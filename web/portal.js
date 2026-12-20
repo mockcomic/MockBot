@@ -3,6 +3,10 @@ const https = require('node:https');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+// The prefix grammar lives in exactly one place (Staff_prefix.js, shared with
+// !config); the portal must honour the same rule or it can store a prefix —
+// e.g. "@" or ">" — that the Discord-side prefix command would reject.
+const { PREFIX_RE } = require('../commands/Staff_prefix');
 
 /**
  * Admin web portal, served by the bot process itself.
@@ -516,7 +520,7 @@ async function loadServers() {
     var gVote = triField('Vote-skip', 'g-voteskip', sel.settings.voteSkip);
     var gMod = field('Modlog channel ID', 'g-modlog', sel.settings.modlogChannelId, 'text');
     var gWelcome = field('Welcome channel ID', 'g-welcome', sel.settings.welcomeChannelId, 'text');
-    var gWelcomeMsg = field('Welcome text ({member} {guild} {count})', 'g-welcome-msg', sel.settings.welcomeMessage, 'text');
+    var gWelcomeMsg = field('Welcome text ({member} {guild} {count} {prefix})', 'g-welcome-msg', sel.settings.welcomeMessage, 'text');
     var gAutoRoles = field('Auto-role IDs (comma-separated, max 5)', 'g-autoroles',
         Array.isArray(sel.settings.autoRoleIds) ? sel.settings.autoRoleIds.join(',') : '', 'text');
     var gDj = field('DJ role ID (blank = off)', 'g-dj', sel.settings.djRoleId, 'text');
@@ -612,9 +616,12 @@ async function loadServers() {
             once(b, function () { return post('/api/music', { guildId: sel.id, op: op }).then(loadServers); });
             mc.appendChild(b);
         });
-        var volIn = el('input'); volIn.type = 'number'; volIn.min = '0'; volIn.max = '100'; volIn.value = String(sel.music.volume || 80);
+        // ?? not ||: a muted queue (volume 0) is a real value, not "unset".
+        // 0-150, matching the volume command (commands/volume.js): a queue set
+        // to 120% from Discord must stay editable here, not clamp to 100.
+        var volIn = el('input'); volIn.type = 'number'; volIn.min = '0'; volIn.max = '150'; volIn.value = String(sel.music.volume ?? 80);
         volIn.style.width = '80px';
-        volIn.setAttribute('aria-label', 'volume 0 to 100');
+        volIn.setAttribute('aria-label', 'volume 0 to 150');
         var volBtn = el('button', 'set volume', 'act sec');
         once(volBtn, function () {
             return post('/api/music', { guildId: sel.id, op: 'volume', value: Number(volIn.value) }).then(loadServers);
@@ -734,7 +741,10 @@ async function loadSettings(force) {
                 // not 0 — Number('') === 0 silently turned cooldowns off.
                 value = input.value === '' ? null : Number(input.value);
             } else value = input.value;
-            post('/api/settings', { path: item.path, value: value }).then(loadSettings).catch(function (e) {
+            // .then(loadSettings) would pass the response object as the force
+            // argument, truthy-bypassing the settingsBusy() guard that exists
+            // to protect typing in a sibling field — wrap it instead.
+            post('/api/settings', { path: item.path, value: value }).then(() => loadSettings()).catch(function (e) {
                 input.blur(); // drop focus so the re-sync rebuild can run
                 loadSettings().catch(toastError);
                 toastError(e);
@@ -803,7 +813,7 @@ async function loadSettings(force) {
         var b = el('button', 'revert', 'act sec');
         b.style.marginLeft = '8px';
         b.addEventListener('click', function () {
-            post('/api/settings', { path: k, value: null }).then(loadSettings).catch(function (e) { toast(e.message); });
+            post('/api/settings', { path: k, value: null }).then(() => loadSettings()).catch(function (e) { toast(e.message); });
         });
         li.appendChild(b);
         ov.appendChild(li);
@@ -1699,7 +1709,11 @@ async function startPortal(options = {}) {
                     if (key === 'prefix') {
                         v = v === null || v === '' ? null : String(v).trim();
                         if (v && v.length > 5) { notes.push('prefix kept first 5 characters'); v = v.slice(0, 5); }
-                        if (v && /[\r\n<]/.test(v)) return fail(res, 400, 'prefix contains forbidden characters');
+                        // Same grammar as `prefix set` / `config set prefix`:
+                        // 1-5 visible chars, no spaces or @ < > (mention collisions).
+                        if (v && !PREFIX_RE.test(v)) {
+                            return fail(res, 400, 'prefix is 1-5 visible characters without spaces or @ < >');
+                        }
                     } else if (key === 'modlogChannelId' || key === 'welcomeChannelId' || key === 'musicChannelId') {
                         v = v === null || v === '' ? null : String(v).trim();
                         if (v && !/^\d{5,25}$/.test(v)) return fail(res, 400, `${key} must be a channel id`);
@@ -1710,7 +1724,7 @@ async function startPortal(options = {}) {
                         v = v === null || v === '' ? null : String(v);
                         if (v && v.length > 400) { notes.push('welcome text kept first 400 characters'); v = v.slice(0, 400); }
                         if (v && /[\r<@]|https?:/i.test(v)) {
-                            return fail(res, 400, 'welcome text must be plain (no <, @, or links; {member} {guild} {count} allowed)');
+                            return fail(res, 400, 'welcome text must be plain (no <, @, or links; {member} {guild} {count} {prefix} allowed)');
                         }
                     } else if (key === 'autoRoleIds') {
                         if (v === null || v === '' || (Array.isArray(v) && !v.length)) v = null;
@@ -1789,7 +1803,8 @@ async function startPortal(options = {}) {
                     stop: () => distube.stop(queue),
                     volume: () => {
                         const v = Number(body.value);
-                        if (!Number.isInteger(v) || v < 0 || v > 100) throw new Error('volume must be 0-100');
+                        // Same 0-150 range as commands/volume.js.
+                        if (!Number.isInteger(v) || v < 0 || v > 150) throw new Error('volume must be 0-150');
                         return distube.setVolume(queue, v);
                     },
                 };
@@ -1844,7 +1859,11 @@ async function startPortal(options = {}) {
                     if (value !== null && (typeof value !== 'object' || Array.isArray(value))) {
                         return fail(res, 400, `${name} must be an object or null`);
                     }
-                    if (name === 'guilds.json' && value && typeof value.guilds !== 'object') {
+                    // typeof null is 'object', so the plain check let a
+                    // backup with guilds:null through and the next reload
+                    // silently wiped every server's settings.
+                    if (name === 'guilds.json' && value
+                        && (!value.guilds || typeof value.guilds !== 'object' || Array.isArray(value.guilds))) {
                         return fail(res, 400, 'guilds.json must carry a "guilds" object');
                     }
                 }

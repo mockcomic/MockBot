@@ -5,6 +5,11 @@ module.exports = {
     name: 'seek',
     description: 'Jump forward or back in the playing song (seconds or mm:ss)',
     usage: 'seek <seconds | mm:ss>',
+    examples: [
+        '!seek 90 → 1:30 into the song',
+        '!seek 1:30 → the same spot',
+    ],
+    notes: 'Refused on live streams; past the end of the song it suggests `skip`.',
     data: new SlashCommandBuilder()
         .setName('seek')
         .setDescription('Seek within the playing song')

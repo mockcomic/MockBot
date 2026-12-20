@@ -46,9 +46,14 @@ module.exports = function setupMusicEvents(distube, deps = {}) {
         .on('addSong', (queue, song) => {
             queueResume.snapshotQueue(queue); // keep the restart snapshot fresh
             // Same URL already pending? Say so and give its row, so a repeated
-            // play does not look like it vanished into the list.
+            // play does not look like it vanished into the list. DisTube adds
+            // the song to queue.songs BEFORE emitting addSong, so the scan
+            // must skip the new song's own row — otherwise the first repeat
+            // of a playing song matches itself and the message reads
+            // "already queued at position N, so this copy sits at position N".
+            const selfIndex = queue.songs.indexOf(song);
             const dupIndex = queue.songs.findIndex(
-                (s, i) => i > 0 && s.url && song.url && s.url === song.url,
+                (s, i) => i > 0 && i !== selfIndex && s.url && song.url && s.url === song.url,
             );
             send(queue, {
                 embeds: [

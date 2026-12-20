@@ -13,6 +13,11 @@ module.exports = {
     aliases: ['auto'],
     description: 'Queue a related song from the YouTube radio mix when the queue ends',
     usage: 'autoplay <on|off|status>',
+    examples: [
+        '!autoplay on → when the queue ends, queue a related song',
+        '!autoplay status → current state + chain/failure brakes',
+    ],
+    notes: 'The radio mix of the last track supplies the next song; brakes stop long chains and repeated failures.',
     category: 'music',
     data: new SlashCommandBuilder()
         .setName('autoplay')

@@ -46,6 +46,12 @@ module.exports = {
     aliases: ['timer', 'sleeptimer'],
     description: 'Leave the voice channel after N minutes, or when the queue ends',
     usage: 'sleep <minutes | queue | off>',
+    examples: [
+        '!sleep 30 → leave in 30 minutes',
+        '!sleep queue → leave when the queue ends',
+        '!sleep off → cancel the timer',
+    ],
+    notes: 'Up to 480 minutes; a bot restart clears the timer.',
     category: 'music',
     data: new SlashCommandBuilder()
         .setName('sleep')

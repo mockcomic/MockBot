@@ -6,6 +6,11 @@ module.exports = {
     aliases: ['prev', 'back'],
     description: 'Play the previously skipped/finished song',
     usage: 'previous',
+    examples: [
+        '!previous → replay the last finished or skipped song',
+        '!jump -1 → the same song by queue position',
+    ],
+    notes: 'History goes back as far as the queue kept songs.',
     data: new SlashCommandBuilder().setName('previous').setDescription('Play the previous song'),
 
     async execute(ctx) {

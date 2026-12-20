@@ -54,7 +54,13 @@ module.exports = function setupVoiceIdle(client, { distube, config } = {}) {
         if (timers.has(queue.id)) return;
         const secondsNow = currentSeconds();
         if (secondsNow <= 0) return; // switched off at runtime
-        const timer = setTimeout(() => leave(queue.id, queue, channel, secondsNow), secondsNow * 1000);
+        // Re-read the channel when the timer fires: the bot may have moved
+        // (follow mode, manual move) since arming, and the goodbye should
+        // name the channel it is actually leaving.
+        const timer = setTimeout(
+            () => leave(queue.id, queue, queue.voiceChannel ?? channel, secondsNow),
+            secondsNow * 1000,
+        );
         // Never keep the process alive just for this timer.
         timer.unref?.();
         timers.set(queue.id, timer);

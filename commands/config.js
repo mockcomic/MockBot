@@ -57,7 +57,10 @@ const KEYS = {
     musicchannel: { gsKey: 'musicChannelId', channel: true, nullable: true, fmt: fmtChannel },
     modlogchannel: { gsKey: 'modlogChannelId', channel: true, nullable: true, fmt: fmtChannel },
     welcomechannel: { gsKey: 'welcomeChannelId', channel: true, nullable: true, fmt: fmtChannel },
-    welcomemessage: { gsKey: 'welcomeMessage', text: 300, nullable: true, fmt: v => (v ? `\`${v}\`` : 'bot default') },
+    // 400, matching `welcome message` (Staff_welcome.js) and the portal's
+    // field — the generic table used to say 300 and rejected what the
+    // dedicated command accepted.
+    welcomemessage: { gsKey: 'welcomeMessage', text: 400, nullable: true, fmt: v => (v ? `\`${v}\`` : 'bot default') },
     autorole: { gsKey: 'autoRoleIds', roleList: true, nullable: true, fmt: fmtRoleList },
 };
 

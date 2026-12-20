@@ -6,6 +6,10 @@ module.exports = {
     name: 'stop',
     description: 'Stop the music and clear the queue',
     usage: 'stop',
+    examples: [
+        '!stop → clear the queue and end playback',
+    ],
+    notes: 'Use `clear` to empty the queue but let the current song finish, or `leave` to hang up.',
     data: new SlashCommandBuilder().setName('stop').setDescription('Stop the music and clear the queue'),
 
     async execute(ctx) {

@@ -815,9 +815,12 @@ await check('portal admin API: csrf, settings, toggles, guild detail, audit', as
         await expectFail('/api/settings', { path: 'not.a.setting', value: 1 }, 400, 'unlisted paths are not editable');
 
         // Guild settings.
-        rr = await api('/api/guild/settings', { guildId: 'g-admin', patch: { prefix: '>', twentyFourSeven: true, bogusKey: 'x' } });
+        // The portal honours the same prefix grammar as `prefix set`
+        // (PREFIX_RE): '#' is valid, '@'/'>' are mention collisions.
+        rr = await api('/api/guild/settings', { guildId: 'g-admin', patch: { prefix: '#', twentyFourSeven: true, bogusKey: 'x' } });
         assert.ok(rr.ok);
-        assert.equal(guildSettings.get('g-admin').prefix, '>');
+        assert.equal(guildSettings.get('g-admin').prefix, '#');
+        await expectFail('/api/guild/settings', { guildId: 'g-admin', patch: { prefix: '@bad' } }, 400, 'portal rejects mention-colliding prefixes');
         assert.equal(guildSettings.get('g-admin').twentyFourSeven, true);
         assert.equal(guildSettings.get('g-admin').bogusKey, undefined, 'unknown patch keys never land');
 
@@ -1179,7 +1182,9 @@ const remindersLib = require('../lib/reminders');
 
 await check('reminders validate, persist, fire when due and consume', async () => {
     const sent = [];
-    const channel = { send: async p => { sent.push(p); } };
+    // channel.send() resolves to the created Message in discord.js; the stub
+    // must return one too, or delivery truthiness cannot be tested.
+    const channel = { send: async p => { sent.push(p); return { id: `m${sent.length}` }; } };
     const fakeClient = {
         guilds: { cache: new Map([['g-rem', { id: 'g-rem', channels: { cache: new Map([['c1', channel]]), fetch: async () => channel } }]]) },
         channels: { cache: new Map([['c1', channel]]) },
@@ -1209,6 +1214,21 @@ await check('reminders validate, persist, fire when due and consume', async () =
     const second = remindersLib.listFor('g-rem', 'u1')[0];
     assert.ok(remindersLib.cancel(second.id));
     assert.equal(remindersLib.listFor('g-rem', 'u1').length, 0);
+
+    // Re-arm: a pending timer must follow the soonest reminder. A new,
+    // sooner reminder pulls the timer forward instead of riding the old
+    // target (which would deliver it minutes late, flagged overdue).
+    remindersLib.start(fakeClient);
+    const later = remindersLib.add({ guildId: 'g-rem', channelId: 'c1', userId: 'u1', text: 'later', at: Date.now() + 600_000 });
+    assert.ok(later.ok);
+    assert.ok(Math.abs(remindersLib.armedFor() - later.reminder.at) <= 50, 'the timer points at the armed reminder');
+    const sooner = remindersLib.add({ guildId: 'g-rem', channelId: 'c1', userId: 'u1', text: 'sooner', at: Date.now() + 120_000 });
+    assert.ok(sooner.ok);
+    assert.ok(Math.abs(remindersLib.armedFor() - sooner.reminder.at) <= 50, 'a sooner reminder pulls the timer forward');
+    assert.ok(remindersLib.cancel(sooner.reminder.id));
+    assert.ok(Math.abs(remindersLib.armedFor() - later.reminder.at) <= 50, 'cancelling the soonest restores the next target');
+    assert.ok(remindersLib.cancel(later.reminder.id));
+    remindersLib.stop();
 });
 
 // --- v3.2: vote skip --------------------------------------------------------------
@@ -1246,6 +1266,14 @@ await check('vote skip: majority needed, exemptions immediate, stale votes die',
     const second = voteSkip.attemptSkip({ ...base, guildId: 'g-vote', userId: 'h2', isOwner: false, isRequester: false, queue: queueWith('s1', 3) });
     assert.equal(second.action, 'skip');
     assert.equal(second.reason, 'passed');
+
+    // Even crowds need a strict majority (more than half), not a bare half:
+    // two listeners -> 2 needed, four -> 3.
+    assert.equal(voteSkip.requiredVotes(2), 2, 'two humans: both must vote');
+    assert.equal(voteSkip.requiredVotes(4), 3, 'four humans: three is a majority');
+    const evenFirst = voteSkip.attemptSkip({ ...base, guildId: 'g-even', userId: 'h1', isOwner: false, isRequester: false, queue: queueWith('s1', 2) });
+    assert.equal(evenFirst.action, 'vote', 'one of two is not a majority');
+    assert.equal(evenFirst.needed, 2);
 
     // A vote does not survive the song changing under it.
     voteSkip.attemptSkip({ ...base, guildId: 'g-stale', userId: 'h1', isOwner: false, isRequester: false, queue: queueWith('sA', 3) });
@@ -1297,8 +1325,13 @@ const components = require('../lib/components');
 await check('the now-playing control row builds and serializes', () => {
     const { controlRow } = require('../lib/musicUi');
     const row = controlRow(fakeQueue(['a'], { id: 'g-ctl' })).toJSON();
-    assert.equal(row.components.length, 3, 'three buttons');
+    assert.equal(row.components.length, 5, 'five buttons: pause, skip, shuffle, loop, queue');
     assert.ok(row.components.every(c => c.label && c.emoji), 'every button has a label and emoji');
+    assert.match(
+        row.components.find(c => c.custom_id === 'mb:loop')?.label ?? '',
+        /Loop: Off/,
+        'the loop button shows the current repeat mode',
+    );
 });
 
 await check('component dispatch pages the queue and strips stale controls', async () => {
@@ -1329,6 +1362,84 @@ await check('component dispatch pages the queue and strips stale controls', asyn
     assert.equal(outcome, 'emptied', 'unknown customIds quietly lose their buttons');
 });
 
+await check('the loop button cycles repeat modes and the queue button opens the queue', async () => {
+    cooldowns.__reset();
+    const modes = [];
+    const queue = fakeQueue(['a', 'b'], {
+        id: 'g-loop',
+        textChannel: { send: async () => {} },
+        voiceChannel: { id: 'vc' },
+        setRepeatMode(mode) { modes.push(mode); this.repeatMode = mode; },
+    });
+    const deps = { distube: { getQueue: () => queue }, config: {} };
+    const updates = [];
+
+    const click = async customId => {
+        await components.dispatch({
+            customId,
+            guild: { id: 'g-loop', name: 'G' },
+            user: { id: 'u-loop', bot: false },
+            member: { voice: { channelId: 'vc' } },
+            update: async payload => { updates.push(payload); return 'updated'; },
+            reply: async () => 'replied',
+        }, deps);
+        cooldowns.__reset(); // the 1.5s per-user button cooldown would eat the next click
+    };
+
+    await click('mb:loop');
+    await click('mb:loop');
+    await click('mb:loop');
+    assert.deepEqual(modes, [1, 2, 0], 'off → this song → all queue → off');
+
+    await click('mb:npqueue');
+    assert.equal(updates.length, 4, 'four clicks updated the message');
+    const last = updates.at(-1);
+    assert.ok(Array.isArray(last.components) && last.components.length === 1, 'the queue view replaced the message');
+});
+
+await check('help renders the list, a command detail, the music guide and the unknown fallback', async () => {
+    const { commands } = loadCommands();
+    const help = commands.get('help');
+    const captured = [];
+    const base = {
+        guild: { id: 'g-help', name: 'Help Guild', members: { cache: new Map(), fetch: async () => null } },
+        user: { id: 'u-help' },
+        config: { prefix: '!' },
+        commands,
+        isSlash: false,
+        option: () => undefined,
+        reply: async payload => { captured.push(payload); return payload; },
+    };
+
+    await help.execute({ ...base, args: [] });
+    assert.ok(
+        captured.at(-1).embeds[0].toJSON().description.includes('help music'),
+        'the list points at the guide',
+    );
+
+    await help.execute({ ...base, args: ['play'] });
+    const detail = captured.at(-1).embeds[0].toJSON();
+    assert.ok(detail.title.includes('play'), 'the detail is titled with the command');
+    const fields = Object.fromEntries(detail.fields.map(f => [f.name, f.value]));
+    assert.ok(fields.Examples?.includes('--playlist'), 'examples rendered');
+    assert.ok(fields['Slash options']?.includes('/play query'), 'slash options derived from the builder');
+
+    await help.execute({ ...base, args: ['music'] });
+    const guide = captured.at(-1).embeds;
+    assert.ok(guide.length >= 2 && guide.length <= 3, 'the guide packs into a few embeds');
+    assert.ok(
+        guide.every(e => e.toJSON().fields.every(f => f.value.length <= 1024)),
+        'guide fields stay inside the embed cap',
+    );
+
+    await help.execute({ ...base, args: ['nosuchthing'] });
+    assert.match(captured.at(-1), /No command or guide called/);
+
+    // Restricted detail respects access exactly like the list does.
+    await help.execute({ ...base, args: ['reboot'] });
+    assert.match(captured.at(-1), /Access denied/);
+});
+
 // --- v3.2: reaction-roles store v2 ---------------------------------------------------
 
 await check('reaction-roles store v2 records menus with metadata and migrates v1', () => {
@@ -1337,9 +1448,9 @@ await check('reaction-roles store v2 records menus with metadata and migrates v1
 
     const migrated = store.parse('{"messageIds":["old-a","old-b"]}');
     assert.deepEqual(migrated, [
-        { messageId: 'old-a', channelId: null, guildId: null },
-        { messageId: 'old-b', channelId: null, guildId: null },
-    ], 'v1 ids become per-message records');
+        { messageId: 'old-a', channelId: null, guildId: null, roleIds: null },
+        { messageId: 'old-b', channelId: null, guildId: null, roleIds: null },
+    ], 'v1 ids become per-message records with the same shape as v2');
 
     const kept = store.parse('{"menus":[{"messageId":"c","channelId":"d","guildId":"e"}]}');
     assert.equal(kept[0].channelId, 'd');
@@ -1387,6 +1498,14 @@ await check('welcome template renders placeholders and survives junk', () => {
     );
     assert.ok(lifecycle.renderWelcome(null, member).includes('<@99>'), 'null template = default text');
     assert.ok(lifecycle.renderWelcome('hi', member) === 'hi', 'no placeholders passes through');
+    // The default greeting must name the guild's ACTUAL prefix, not a hardcoded "!".
+    assert.ok(lifecycle.renderWelcome(null, member).includes('`!help`'), 'default prefix falls back to !');
+    assert.ok(lifecycle.renderWelcome(null, member, '?').includes('`?help`'), 'the prefix placeholder is substituted');
+    assert.equal(
+        lifecycle.renderWelcome('try {prefix}queue', member, '#'),
+        'try #queue',
+        'custom templates can use {prefix} too',
+    );
 });
 
 await check('welcome auto-roles only return manageable roles', () => {
@@ -1558,6 +1677,16 @@ await check('parseInvocation extracts --playlist, the bang, and the query', () =
         { query: 'acdc', direct: false, playlist: true },
         'the slash playlist option counts as the flag',
     );
+    // Slash booleans ride the flat args as 'true'/'false' (bot.js String()s
+    // every option value): they must not fold into the search query.
+    assert.deepEqual(
+        parseInvocation({
+            args: ['acdc', 'true', 'true'],
+            option: name => (name === 'query' ? 'acdc' : name === 'direct' ? true : name === 'playlist' ? true : undefined),
+        }),
+        { query: 'acdc', direct: true, playlist: true },
+        'the query comes from its own option, not the polluted flat args',
+    );
 });
 
 await check('Staff_prefix exports PREFIX_RE for reuse by !config', () => {
@@ -1625,7 +1754,7 @@ await check('config parseValue validates each setting kind', () => {
 
     assert.equal(parseValue('prefix', '~#'), '~#');
     assert.throws(() => parseValue('prefix', '@!'), /1-5 visible chars/);
-    assert.throws(() => parseValue('welcomemessage', 'x'.repeat(301)), /300 characters/);
+    assert.throws(() => parseValue('welcomemessage', 'x'.repeat(401)), /400 characters/, 'welcome cap matches `welcome message` + portal');
     assert.equal(parseValue('welcomemessage', 'gm {member}'), 'gm {member}');
     assert.throws(() => parseValue('nosuch', 'x'), /unknown setting/);
 });
@@ -1722,12 +1851,16 @@ await check('queueResume snapshots live queues, respects TTL, and replays them',
     qr.load().get(G).savedAt = Date.now() - qr.MAX_AGE_MS - 1000;
     assert_.equal(qr.pending(G), null, 'a stale snapshot is dropped, not replayed');
 
-    // Replay: fresh snapshot against a fake distube/client.
+    // Replay: fresh snapshot against a fake distube/client. The plugin list
+    // needs a real YtDlpPluginPatched instance: resumeAll fails up front
+    // (loudly, per guild) when the plugin is missing, instead of building
+    // songs DisTube can never play.
+    const { YtDlpPluginPatched } = require('../lib/YtDlpPluginPatched');
     qr.snapshotQueue(queue);
     const textSends = [];
     const played = [];
     const distubeStub = {
-        plugins: [],
+        plugins: [Object.create(YtDlpPluginPatched.prototype)],
         play: async (channel, what) => { played.push({ channelId: channel.id, what }); },
     };
     const clientStub = {
@@ -1750,6 +1883,15 @@ await check('queueResume snapshots live queues, respects TTL, and replays them',
     assert_.equal(played[0].what.songs.length, 2, 'both songs ride in one Playlist');
     assert_.match(textSends[0], /Resumed 2 songs/, 'the text channel is told');
     assert_.equal(qr.pending(G), null, 'a replayed snapshot is consumed');
+
+    // No yt-dlp plugin: resume fails loudly per guild and KEEPS the snapshot
+    // pending, so a fixed boot replays it instead of dropping the queue.
+    qr.snapshotQueue(queue);
+    const noPlugin = await qr.resumeAll({ plugins: [], play: async () => {} }, clientStub);
+    assert_.deepEqual(noPlugin, [['g-resume', 'failed', 'yt-dlp plugin not loaded']],
+        'a missing plugin is reported once, up front');
+    assert_.ok(qr.pending(G), 'the snapshot survives a plugin-less boot');
+    qr.forget(G);
 });
 
 // --- supervisor detection (lib/supervisor.js) ---------------------------------
@@ -1767,7 +1909,13 @@ await check('supervisor.plan prefers pm2 when pm-managed, systemd unit next, nei
         systemctlActive: async () => true,
     });
     assert.deepEqual([bySystemd.file, bySystemd.args], ['systemctl', ['--user', 'restart', 'mockbot']], 'active unit -> systemctl restart');
-    assert.equal(bySystemd.env.XDG_RUNTIME_DIR, `/run/user/${process.getuid()}`, 'the helper env carries the user runtime dir');
+    // systemdEnv() only stamps the user bus when getuid exists (POSIX); mirror
+    // that guard so the suite also passes on Windows.
+    if (typeof process.getuid === 'function') {
+        assert.equal(bySystemd.env.XDG_RUNTIME_DIR, `/run/user/${process.getuid()}`, 'the helper env carries the user runtime dir');
+    } else {
+        assert.equal(bySystemd.env.XDG_RUNTIME_DIR, undefined, 'no user runtime dir on platforms without getuid');
+    }
 
     // Neither: caller must fall back to a manual-restart message, never die alone.
     const none = await supervisor.plan({ env: {}, systemctlActive: async () => false });
@@ -1932,6 +2080,83 @@ await check('play history counts plays, skips and keeps the recent list capped',
 
     playHistory.recordPlay({ id: 'g-hist' }, { name: 'clip', url: 'file', source: 'file' });
     assert.equal(playHistory.recentPlays(5)[0].name, 'History Song', 'soundboard clips are not music history');
+});
+
+await check('history shows this server\'s recents and the bot-wide top tracks', () => {
+    playHistory.recordPlay(
+        { id: 'g-hist2', textChannel: { guild: { name: 'G2' } } },
+        { name: 'Guild Two', url: 'https://example.invalid/g2', duration: 100 },
+    );
+    const historyCmd = require('../commands/history');
+
+    let payload = null;
+    // eslint-disable-next-line no-shadow
+    return historyCmd.execute({ guild: { id: 'g-hist2', name: 'G2' }, reply: async p => { payload = p; return p; } })
+        .then(() => {
+            const json = payload.embeds[0].toJSON();
+            assert.ok(json.fields[0].value.includes('Guild Two'), 'the guild recent shows');
+            assert.ok(json.fields[1].value.includes('History Song'), 'top tracks are bot-wide');
+
+            // Another server sees none of these recents — guild-scoped on purpose.
+            payload = null;
+            return historyCmd.execute({ guild: { id: 'g-hist9', name: 'G9' }, reply: async p => { payload = p; return p; } });
+        })
+        .then(() => {
+            assert.ok(
+                payload.embeds[0].toJSON().fields[0].value.includes('No plays recorded'),
+                'recents are per-server',
+            );
+        });
+});
+
+await check('insertNext lands at position 2 and shuffleArray keeps the multiset', () => {
+    const queue = fakeQueue(['a', 'b', 'c']);
+    assert.equal(music.insertNext(queue, fakeSong('next')), 1, 'one song inserted');
+    assert.equal(queue.songs[0].name, 'a', 'the playing song never moves');
+    assert.equal(queue.songs[1].name, 'next', 'the insert lands up next');
+    music.insertNext(queue, [fakeSong('x'), fakeSong('y')]);
+    assert.deepEqual(queue.songs.map(s => s.name), ['a', 'x', 'y', 'next', 'b', 'c'], 'a playlist splices in order, pushing earlier inserts back');
+
+    const source = [1, 2, 3, 4, 5, 6, 7, 8];
+    const shuffled = music.shuffleArray(source);
+    assert.deepEqual(source, [1, 2, 3, 4, 5, 6, 7, 8], 'the source array is untouched');
+    assert.deepEqual([...shuffled].sort((a, b) => a - b), source, 'same multiset, new order');
+});
+
+await check('playlist load shuffle reorders without losing songs', async () => {
+    playlists.save('g-plsh', 'mixtape', [
+        { url: 'https://example.invalid/one', name: 'one', duration: 10 },
+        { url: 'https://example.invalid/two', name: 'two', duration: 20 },
+        { url: 'https://example.invalid/three', name: 'three', duration: 30 },
+    ]);
+    const { YtDlpPluginPatched } = require('../lib/YtDlpPluginPatched');
+    const playlistCmd = require('../commands/playlist');
+    const played = [];
+    const ctx = {
+        guild: { id: 'g-plsh', members: { fetch: async () => null } },
+        channel: { id: 'ch', name: 'ch' },
+        member: { voice: { channel: { id: 'vc', name: 'VC' } } },
+        user: { id: 'u-pl' },
+        config: { prefix: '!' },
+        isSlash: false,
+        option: () => undefined,
+        message: null,
+        distube: { plugins: [new YtDlpPluginPatched()], play: async (_vc, what) => { played.push(what); } },
+        reply: async () => 'ok',
+    };
+
+    await playlistCmd.execute({ ...ctx, args: ['load', 'mixtape', 'shuffle'] });
+    assert.equal(played.length, 1, 'the load played something');
+    assert.ok(Array.isArray(played[0].songs) && played[0].songs.length === 3, 'all three songs queued');
+    assert.deepEqual(
+        played[0].songs.map(s => s.url).sort(),
+        [
+            'https://example.invalid/one',
+            'https://example.invalid/three',
+            'https://example.invalid/two',
+        ],
+        'the same songs, reordered',
+    );
 });
 
 // --- v3.4: reaction-role store v3 (role allow-list) ----------------------------------

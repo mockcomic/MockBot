@@ -11,6 +11,9 @@ module.exports = {
     aliases: ['np', 'playing'],
     description: 'Show the song playing now and its progress (with player controls)',
     usage: 'nowplaying',
+    examples: [
+        '!nowplaying → progress bar, requester, up next + ⏸ ⏭ 🔀 🔁 📄 buttons',
+    ],
     category: 'music',
     data: new SlashCommandBuilder().setName('nowplaying').setDescription('Show the song playing now'),
 

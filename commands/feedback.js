@@ -1,5 +1,6 @@
 const { SlashCommandBuilder } = require('discord.js');
 const { append } = require('../lib/feedbackStore');
+const { clip } = require('../lib/respond');
 
 module.exports = {
     name: 'feedback',
@@ -17,7 +18,9 @@ module.exports = {
         ),
 
     async execute(ctx) {
-        const content = ctx.args.join(' ').trim();
+        // The slash option is capped at 500 by setMaxLength; the prefix path
+        // had no cap at all, so one long message could bloat the store.
+        const content = clip(ctx.args.join(' ').trim(), 500);
         if (!content) return ctx.reply(`Usage: \`${ctx.config.prefix}feedback <your feedback>\``);
 
         // The guild name tells the owner where the note came from; the tag is

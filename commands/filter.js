@@ -17,6 +17,12 @@ module.exports = {
     name: 'filter',
     description: 'Toggle an audio filter (e.g. bassboost, nightcore) or clear all',
     usage: 'filter <name | clear | list>',
+    examples: [
+        '!filter bassboost → toggle it on (again = off)',
+        '!filter list → what is available and what is on',
+        '!filter clear → all filters off',
+    ],
+    notes: 'Filters stack; the set comes from DisTube (bassboost, nightcore, …).',
     data: new SlashCommandBuilder()
         .setName('filter')
         .setDescription('Toggle an audio filter or clear all')

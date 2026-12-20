@@ -1,0 +1,49 @@
+# MockBot — Bug Hunt Ledger
+
+Goal: find and fix 100 bugs. Status: ✅ fixed & smoke-verified · 🔧 fixed (pending verify) · 🐛 found, not yet fixed.
+
+| # | File | Bug | Fix |
+|---|------|-----|-----|
+| 1 | test/smoke.js | supervisor test called `process.getuid()` unguarded — suite crashed on Windows | Mirror the lib's `typeof process.getuid === 'function'` guard |
+| 2 | lib/auditLog.js | `MAX_LINES=500` cap advertised but never enforced — audit.log grew without bound | `capFile()` after each append: atomic tmp+rename trim to newest 500 lines |
+| 3 | lib/cooldowns.js | 60s sweeper deleted entries while cooldown windows >60s were still open — long cooldowns silently halved | Store `{at, limitMs}` per key; sweep only after the window fully elapses |
+| 4 | lib/reminders.js | `add()` allowed 30s reminders (`MIN_MS/2`) while message/description promised "at least a minute" | Check `inMs < MIN_MS` to match the documented contract |
+| 5 | lib/reminders.js | `deliver()` returned true even when `channel.send`/`user.send` rejected — failed deliveries counted, reminders vanished | Only a real Message counts; fall through channel→DM→drop |
+| 6 | test/smoke.js | reminders stub `channel.send` returned undefined (discord.js returns a Message) — masked #5 | Stub returns `{id}` like the real API |
+| 7 | lib/searchPicker.js | "Moved to follow you" note read `me.voice.channelId` AFTER `play()` had already moved the bot — could never fire | Capture the pre-play channel id before `play()` |
+| 8 | lib/autoplay.js | `videoIdOf` only matched `?v=` — youtu.be / shorts / embed / live links killed autoplay, SponsorBlock and stored-song ids | Add `youtu.be/ID`, `/shorts/ID`, `/embed/ID`, `/live/ID`, `/v/ID` patterns |
+| 9 | lib/reactionRolesStore.js (+test) | v1-migrated entries lacked `roleIds`, unlike every v2/v3 entry — inconsistent shape callers read without key checks | v1 branch emits `roleIds: null`; test updated to the unified shape |
+| 10 | lib/logSink.js | `audit()` before/failed `start()` hit `originals.log.call` on undefined — TypeError | Fall back to the untouched `console.log` |
+| 11 | commands/play.js | `err.message` (remote yt-dlp text, unbounded) echoed raw — over 2000 chars Discord rejects the whole reply | `clip(err?.message, 800)` per respond.js discipline |
+| 12 | commands/help.js | Embed description clipped to 2000 (message cap) but embeds allow 4096 — the full command list got truncated | Clip to 4090, the embed ceiling |
+| 13 | commands/feedback.js | Prefix path had no length cap (slash capped at 500) — unbounded lines into the feedback store | Clip prefix content to 500 to match the slash contract |
+| 14 | commands/Staff_watch.js | `watch list` unclipped — up to 200 rows overflow the 2000-char cap and Discord rejects the reply | `clip(..., 1990)` |
+| 15 | commands/Staff_watch.js | Prefix `watch add <channel> #announce-channel` — usage promises a target channel but the prefix path ignored it and always announced in the invoking channel | Parse `<#id>`/snowflake from extra args; resolve or error |
+| 16 | commands/diag.js | `diag watch` blocks 10s and `diag test` deferred only after ffmpeg work — both over the slash 3s budget, reply lands as "Unknown interaction" | Defer before the wait in `watch`; defer at the top of `test` |
+| 17 | web/portal.js | Guild prefix accepted `@`/`>`/spaces — the portal could store a prefix the `prefix set` command's PREFIX_RE rejects (mention collisions) | Portal now validates against the shared PREFIX_RE; smoke test updated (`>` → `#` + a rejection case) |
+| 18 | web/portal.js | `.then(loadSettings)` passed the response object as the `force` arg — truthy, so the settingsBusy() guard (built to protect typing in a sibling field) was bypassed on every save | Wrap: `.then(() => loadSettings())` (two sites: field save, override revert) |
+| 19 | web/portal.js | Volume input `sel.music.volume \|\| 80` — a muted queue (0) rendered as 80, so "set volume" without typing un-muted it | `?? 80` — nullish only |
+| 20 | web/portal.js | Backup validator `typeof value.guilds !== 'object'` — `typeof null` is `'object'`, so a `guilds: null` restore passed and the next reload silently wiped every server's settings | Reject null/array `guilds` explicitly |
+| 21 | Event_listeners/musicBot.js | addSong dup-check could match the NEW song itself (DisTube adds to `queue.songs` before emitting) — first repeat of the playing song said "already queued at position N, so this copy sits at position N" | Skip the new song's own index (`indexOf(song)`) |
+| 22 | lib/queueResume.js | `resumeAll` with no yt-dlp plugin built songs with `plugin: undefined` — every guild failed deep inside DisTube with a cryptic error | Guard up front: one clear per-guild 'failed' reason; snapshots stay pending for a fixed boot (+ smoke stub/test updated) |
+| 23 | Event_listeners/voiceIdle.js | Idle-leave timer captured the channel object at arm time — after a bot move the goodbye named the stale channel | Re-read `queue.voiceChannel` when the timer fires |
+| 24 | bot.js | No GuildCreate handler — slash commands registered only at ClientReady and on portal resync, so a server the bot joined later had no slash picker until a toggle or restart | `client.on(GuildCreate)` registers `buildSlashBody()` for the new guild |
+| 25 | Event_listeners/guildLifecycle.js | Default welcome hardcoded `` `!help` `` while prefixes are per-guild — a "?" server got a greeting pointing at a command that would not parse | New `{prefix}` placeholder; default template + per-guild/global prefix resolution; docs updated (welcome cmd, portal, settings) |
+| 26 | README.md | yt-dlp bounds documented as "60 s playlist/search, 8 MB cap" and a "first 100 entries" playlist cap — code says 120 s / 32 MB, and the smoke test asserts the 100-cap was deliberately removed | README now matches the code (120 s / 32 MB, no per-playlist cap) |
+| 27 | README.md | Portal described as "Six tabs" with six bullets — the page has seven (Logs tab missing from the docs) | "Seven tabs" + a Logs bullet |
+| 28 | README.md | Welcome placeholders listed as `{member} {guild} {count}` after `{prefix}` was added | Added `{prefix}` |
+| 29 | PRODUCT.md | "50 commands" in two places — `commands/` holds 51 | Corrected to 51 |
+| 30 | lib/voteSkip.js | `requiredVotes = ceil(n/2)` gave an even crowd a bare half — 2 listeners: one vote skipped alone, 4: 2-of-4 — contradicting the docblock, README and the "determined listener" rationale ("majority") | Strict majority `floor(n/2)+1`; odd-n result unchanged (smoke pins 3→2); even-n cases added to the test |
+| 31 | lib/reminders.js | `add()`/`cancel()` never re-armed the pending timer — a reminder set for 1 min out while the timer pointed 10 min ahead fired (and got flagged overdue) minutes late | Stored client + `rearm()` after add/cancel; `armedFor()` exposed; re-arm test added |
+| 32 | lib/usage.js | `record()` bumped the overall counter, then early-returned at the guild cap BEFORE setting `dirty` — that bump could be lost on restart (persist() skips non-dirty) | Set `dirty` right after the `all` bump, before the cap return |
+| 33 | lib/playHistory.js | Same shape: the recent-list ring was mutated, then the track-cap early return skipped `dirty` — recent-play changes never reached history.json | Flag `dirty` when `recent` changes, before the cap return |
+| 34 | lib/liveWatch.js | Header claimed a GOOGLE_API_KEY + channel HANDLER "resolves via `forHandle`" — no such code exists; `watch add` refuses handles and the poller only ever sees UC… ids | Comment now matches the real contract (handles refused at add time) |
+| 35 | commands/play.js | The single-result path omitted the "Moved from … to follow you" note the direct path shows — `alreadyIn` was already captured | Same note on the single-result confirmation |
+| 36 | commands/playlist.js | Slash `replace` boolean rides the flat args as 'true'/'false' — `playlist save my list` with replace:true stored a playlist literally named "my list true" and never set the flag | Slash reads name/flag from their own options; the trailing-'replace' flag is prefix-only |
+| 37 | commands/Admin_timeout.js | Prefix reason uncapped while the slash option caps at 300 (maxLength) — a long prefix reason made the confirmation exceed 2000 chars and get swallowed | Clip prefix reason to 300 to match |
+| 38 | data/README.md | Store list missing watch.json, history.json, queue-resume.json, pending-restart.json, sounds/, logs/mockbot.log | Added all six entries |
+| 39 | web/portal.js | Portal volume capped at 0–100 (input max, aria-label, API validation) while `volume` allows 0–150 — a 120% queue set from Discord was un-editable and the API refused it | Portal input/label/API all 0–150 to match the command |
+| 40 | commands/config.js + web/portal.js | Welcome-text cap disagreed across surfaces: `welcome message` and the portal said 400, the generic `config set` table said 300 — and the portal's rejection message still listed placeholders without `{prefix}` | Config table now 400 (smoke assertion updated to match); portal error message includes `{prefix}` |
+| 41 | lib/music.js | `parseInvocation` joined the flat args into the query — on slash the `direct`/`playlist` booleans ride those args as 'true'/'false' (bot.js String()s every option value), so `play` with direct:true searched for "acdc true" | Slash query comes from its own `query` option; prefix keeps joined args + bang grammar; smoke test added |
+| 42 | README.md | The config.json example block omits `sponsorBlockByDefault` and `soundboardEnabled` — both real keys in config.json | Block now mirrors config.json |
+| 43 | README.md | Runtime-data list omits queue-resume.json and the log file (the two an operator most needs) with no pointer to the exhaustive list | Added both + a pointer to data/README.md |

@@ -35,7 +35,10 @@ module.exports = {
     async execute(ctx) {
         const targetId = String(ctx.args[0] ?? '').match(/(\d{17,20})/)?.[1];
         const durationArg = String(ctx.args[1] ?? '').trim().toLowerCase();
-        const reason = ctx.args.slice(2).join(' ').trim() || 'no reason given';
+        // The slash option caps reason at 300 via maxLength; the prefix path
+        // must match, or a long reason makes the confirmation reply exceed
+        // Discord's 2000-char cap and get swallowed whole.
+        const reason = ctx.args.slice(2).join(' ').trim().slice(0, 300) || 'no reason given';
 
         if (!targetId || !durationArg) {
             return ctx.reply(`Usage: \`${ctx.config.prefix}timeout <@member|id> <10m|2h|off> [reason]\``, { ephemeral: true });

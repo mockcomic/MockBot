@@ -9,6 +9,9 @@ const path = require('node:path');
  *   aliases     - optional alternative names
  *   description - shown in help / slash registration
  *   usage       - optional prefix usage string
+ *   examples    - optional string[] of copy-pasteable usage lines,
+ *                 shown by `help <command>`
+ *   notes       - optional string of caveats/tips, shown by `help <command>`
  *   ownerOnly   - true: bot owner only
  *   adminOnly   - true (Administrator) or a specific PermissionFlagsBits value,
  *                 e.g. PermissionFlagsBits.ManageRoles. The bot owner always

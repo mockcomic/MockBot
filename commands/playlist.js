@@ -2,7 +2,7 @@ const { SlashCommandBuilder } = require('discord.js');
 const { Playlist } = require('distube');
 const store = require('../lib/playlistsStore');
 const { YtDlpPluginPatched } = require('../lib/YtDlpPluginPatched');
-const { rebuildStoredSong } = require('../lib/music');
+const { rebuildStoredSong, shuffleArray } = require('../lib/music');
 const { requireQueue, isBlocked, playChannelReply } = require('../lib/musicGuards');
 const { mdTitle } = require('../lib/musicFormat');
 const { clip } = require('../lib/respond');
@@ -17,7 +17,7 @@ const { clip } = require('../lib/respond');
 function usage(ctx) {
     return (
         `Usage: \`${ctx.config.prefix}playlist save <name> [replace]\` · ` +
-        `\`load <name>\` · \`list\` · \`show <name>\` · \`delete <name>\``
+        `\`load <name> [shuffle]\` · \`list\` · \`show <name>\` · \`delete <name>\``
     );
 }
 
@@ -25,8 +25,15 @@ module.exports = {
     name: 'playlist',
     aliases: ['lists'],
     description: `Save and reload the queue as a named playlist (up to ${store.MAX_SONGS} songs, ${store.MAX_PLAYLISTS} lists per server)`,
-    usage: 'playlist <save|load|list|show|delete> [name]',
+    usage: 'playlist <save|load|list|show|delete> [name]   (load takes a trailing "shuffle")',
     category: 'music',
+    examples: [
+        '!playlist save workout → store the current queue',
+        '!playlist save workout replace → overwrite an existing list',
+        '!playlist load workout shuffle → load it in random order (join voice first)',
+        '!playlist list · !playlist show workout · !playlist delete workout',
+    ],
+    notes: 'Lists store plain URLs, so a months-old list still plays — streams re-resolve when a song starts. Up to 200 songs and 20 lists per server.',
     data: new SlashCommandBuilder()
         .setName('playlist')
         .setDescription('Save and reload queues as named playlists')
@@ -48,17 +55,31 @@ module.exports = {
         )
         .addBooleanOption(option =>
             option.setName('replace').setDescription('Overwrite an existing playlist (save)'),
+        )
+        .addBooleanOption(option =>
+            option.setName('shuffle').setDescription('Shuffle the list when loading'),
         ),
 
     async execute(ctx) {
         // Slash passes ['<action>', '<name>', …] with the action always first
         // (it is a required option); prefix passes ['<action>', ...nameWords,
         // 'replace'?]. Multi-word names rejoin with spaces.
+        //
+        // On slash the `replace` BOOLEAN rides the flat args as 'true'/'false'
+        // (bot.js maps every option value through String()), so it must never
+        // join into the name: `playlist save my list` with replace:true used
+        // to store a playlist literally called "my list true". Slash reads
+        // the name and the flag from their own options instead.
         const action = String(ctx.option('action') ?? ctx.args[0] ?? '').toLowerCase();
         const rest = ctx.args.slice(1);
-        const replaceFlag = String(rest.at(-1) ?? '').toLowerCase() === 'replace';
+        // Trailing flag words are prefix-only grammar (slash reads the same
+        // flags from their own boolean options, see the comment above).
+        const replaceFlag = !ctx.isSlash && String(rest.at(-1) ?? '').toLowerCase() === 'replace';
         if (replaceFlag) rest.pop();
+        const shuffleFlag = !ctx.isSlash && String(rest.at(-1) ?? '').toLowerCase() === 'shuffle';
+        if (shuffleFlag) rest.pop();
         const name = String(ctx.option('name') ?? rest.join(' ')).trim();
+        const shuffle = shuffleFlag || ctx.option('shuffle') === true;
 
         if (!action) return ctx.reply(usage(ctx));
 
@@ -96,7 +117,10 @@ module.exports = {
                     textChannel: ctx.channel,
                     message: ctx.message ?? undefined,
                 };
-                const songs = saved.songs.map(entry => rebuildStoredSong(plugin, entry, options));
+                // `shuffle` reorders the stored entries before they become
+                // Songs; the list itself on disk keeps its order.
+                const entries = shuffle ? shuffleArray(saved.songs) : saved.songs;
+                const songs = entries.map(entry => rebuildStoredSong(plugin, entry, options));
                 const what = songs.length === 1
                     ? songs[0]
                     : new Playlist(
@@ -105,15 +129,15 @@ module.exports = {
                             songs,
                             id: store.keyOf(saved.name),
                             name: saved.name,
-                            url: saved.songs[0]?.url,
-                            thumbnail: saved.songs[0]?.thumbnail ?? undefined,
+                            url: entries[0]?.url,
+                            thumbnail: entries[0]?.thumbnail ?? undefined,
                         },
                         options,
                     );
 
                 await ctx.distube.play(voiceChannel, what, options);
                 return ctx.reply(
-                    `✅ Loaded **${mdTitle(saved.name)}** (${songs.length} song${songs.length === 1 ? '' : 's'}) in **${voiceChannel.name}**.`,
+                    `✅ Loaded **${mdTitle(saved.name)}** (${songs.length} song${songs.length === 1 ? '' : 's'}${shuffle ? ', shuffled' : ''}) in **${voiceChannel.name}**.`,
                 );
             }
 

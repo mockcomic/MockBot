@@ -66,10 +66,13 @@ module.exports = {
         if (sub === 'list') {
             const rows = watch.listFor(ctx.guild.id);
             if (!rows.length) return ctx.reply(`No streamers followed here yet — \`${ctx.config.prefix}watch add <channel>\`.`);
-            return ctx.reply(
+            // Up to MAX_WATCHERS rows: a long list must not blow the 2000-char
+            // message cap (Discord would reject the whole reply).
+            return ctx.reply(clip(
                 `🔴 Live notifications:\n` +
                 rows.map(w => `• ${w.platform}: \`${w.channel}\` → <#${w.channelId}>`).join('\n'),
-            );
+                1990,
+            ));
         }
 
         if (sub === 'add') {
@@ -90,7 +93,21 @@ module.exports = {
                 );
             }
 
-            const channel = ctx.option('announce_in') ?? ctx.channel;
+            // Prefix usage promises `watch add <channel> [#announce-channel]`:
+            // honour a <#id> mention (or bare snowflake) in the extra args
+            // instead of silently announcing in the invoking channel.
+            let channel = ctx.option('announce_in') ?? ctx.channel;
+            if (!ctx.isSlash) {
+                const mention = ctx.args.slice(2).find(a => /^<#(\d{17,20})>$/.test(a) || /^\d{17,20}$/.test(a));
+                if (mention) {
+                    const id = mention.match(/\d{17,20}/)[0];
+                    const target = ctx.guild.channels.cache.get(id);
+                    if (!target || typeof target.send !== 'function') {
+                        return ctx.reply('❌ That announce channel was not found in this server.', { ephemeral: true });
+                    }
+                    channel = target;
+                }
+            }
             const result = watch.add({
                 platform: parsed.platform,
                 channel: parsed.channel,

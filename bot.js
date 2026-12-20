@@ -168,9 +168,22 @@ async function resyncSlashCommands() {
 
 setupMusicEvents(distube, { config });
 setupReactionRoles(client, config);
-setupGuildLifecycle(client);
+setupGuildLifecycle(client, { config });
 setupSponsorBlock(distube, { config }).setup();
 const idleWatcher = setupVoiceIdle(client, { distube, config });
+
+// A guild the bot JOINED while running got no slash commands otherwise: the
+// only registrations are the ClientReady sweep and the portal's resync, so a
+// new server would lack the picker until the owner toggled something or the
+// bot restarted. Prefix commands work everywhere; slash must too.
+client.on(Events.GuildCreate, async guild => {
+    try {
+        await guild.commands.set(buildSlashBody());
+        console.log(`[slash] Registered commands in new guild ${guild.name ?? guild.id}.`);
+    } catch (err) {
+        console.error(`[slash] Failed to register in new guild ${guild.name ?? guild.id}: ${err.message}`);
+    }
+});
 
 client.once(Events.ClientReady, async readyClient => {
     console.log(`Logged in as ${readyClient.user.tag}`);

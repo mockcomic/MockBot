@@ -15,6 +15,11 @@ module.exports = {
     name: 'lyrics',
     description: 'Show lyrics for the playing song or a search',
     usage: 'lyrics [search terms]',
+    examples: [
+        '!lyrics → lyrics of the playing song',
+        '!lyrics <artist> <song> → search Genius for anything',
+    ],
+    notes: 'Remote text, clipped to fit the embed; set GENIUS_TOKEN in .env for fewer rate limits.',
     category: 'music',
     data: new SlashCommandBuilder()
         .setName('lyrics')

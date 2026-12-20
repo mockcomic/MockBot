@@ -11,6 +11,12 @@ module.exports = {
     aliases: ['q'],
     description: 'Show the current music queue (10 songs per page)',
     usage: 'queue [page]',
+    examples: [
+        '!queue → page 1 (10 rows per page)',
+        '!queue 3 → page 3',
+        '◀ ▶ buttons on the queue message page the same view',
+    ],
+    notes: 'Row 1 (▶) is the song playing now — that is the numbering `jump`, `remove` and `move` use.',
     category: 'music',
     data: new SlashCommandBuilder()
         .setName('queue')

@@ -9,6 +9,11 @@ module.exports = {
     aliases: ['vol', 'v'],
     description: `Set the playback volume (${MIN_VOLUME}-${MAX_VOLUME})`,
     usage: 'volume <0-150>',
+    examples: [
+        '!volume 120 → 120%',
+        '!v 80 → alias at 80%',
+    ],
+    notes: '0–150; 100 is the source level. The current volume shows in every status line.',
     data: new SlashCommandBuilder()
         .setName('volume')
         .setDescription('Set the playback volume')

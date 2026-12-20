@@ -6,6 +6,10 @@ module.exports = {
     aliases: ['mix'],
     description: 'Shuffle the pending queue (the playing song stays put)',
     usage: 'shuffle',
+    examples: [
+        '!shuffle → randomise everything after the playing song',
+    ],
+    notes: 'Needs at least 3 songs queued; the 🔀 button on the player embeds does the same.',
     data: new SlashCommandBuilder().setName('shuffle').setDescription('Shuffle the pending queue'),
 
     async execute(ctx) {
@@ -14,7 +18,10 @@ module.exports = {
         const { queue } = guard;
 
         if (queue.songs.length < 3) {
-            return ctx.reply('Add at least two more songs before shuffling.');
+            // Exact count: "two more" is only right from 1 song — from 2 it is
+            // one more that unlocks the shuffle.
+            const need = 3 - queue.songs.length;
+            return ctx.reply(`Add at least ${need} more song${need === 1 ? '' : 's'} before shuffling.`);
         }
 
         try {

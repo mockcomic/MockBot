@@ -10,6 +10,11 @@ module.exports = {
     name: 'voteskip',
     description: 'Require a listener majority to skip, unless you requested the song',
     usage: 'voteskip <on|off|status>',
+    examples: [
+        '!voteskip on → skips need a listener majority',
+        '!voteskip status → current rule for this server',
+    ],
+    notes: 'The song’s requester and the bot owner skip instantly either way.',
     category: 'music',
     data: new SlashCommandBuilder()
         .setName('voteskip')

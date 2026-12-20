@@ -14,6 +14,12 @@ module.exports = {
     aliases: ['loop'],
     description: 'Set repeat mode: off, song, or queue',
     usage: 'repeat <off | song | queue>',
+    examples: [
+        '!repeat song → loop the current song forever',
+        '!repeat queue → repeat the whole queue',
+        '!loop off → back to normal (`loop` is an alias)',
+    ],
+    notes: 'The 🔁 button on the player embeds cycles Off → This Song → All Queue.',
     data: new SlashCommandBuilder()
         .setName('repeat')
         .setDescription('Set repeat mode')

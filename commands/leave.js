@@ -13,6 +13,10 @@ module.exports = {
     aliases: ['disconnect', 'dc'],
     description: 'Disconnect from the voice channel (even in 24/7 mode)',
     usage: 'leave',
+    examples: [
+        '!leave → disconnect from the voice channel',
+    ],
+    notes: 'Works even in 24/7 mode, where a finished queue would otherwise stay parked. `leave`, `disconnect` and `dc` are the same command.',
     category: 'music',
     data: new SlashCommandBuilder()
         .setName('leave')

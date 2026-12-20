@@ -12,6 +12,11 @@ module.exports = {
     aliases: ['next', 's'],
     description: 'Skip the current song (votes needed when several people are listening)',
     usage: 'skip',
+    examples: [
+        '!skip → next song (instant if you requested it, or you are the only listener)',
+        '⏭ button on the player embeds → same skip, same vote rules',
+    ],
+    notes: 'With several listeners a vote starts instead: a strict majority of the humans in the voice channel must agree (`voteskip on|off`).',
     category: 'music',
     data: new SlashCommandBuilder().setName('skip').setDescription('Skip the current song'),
 

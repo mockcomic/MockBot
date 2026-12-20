@@ -11,7 +11,7 @@ const liveWatch = require('../lib/liveWatch');
  *
  * Per-guild settings (lib/guildSettings):
  *   welcomeChannelId  - where the welcome message goes (null = off)
- *   welcomeMessage    - template with {member} {guild} {count}; null = default
+ *   welcomeMessage    - template with {member} {guild} {count} {prefix}; null = default
  *   autoRoleIds       - roles added on join; each one is skipped (never fatal)
  *                       when the bot cannot manage it
  *
@@ -20,15 +20,19 @@ const liveWatch = require('../lib/liveWatch');
  * a missing permission or a bad template must never break the join itself.
  */
 
-const DEFAULT_WELCOME = '👋 {member} joined **{guild}** — you are member #{count}. `!help` lists commands.';
+// {prefix} matters: a guild can override the command prefix, and a default
+// greeting that said "`!help`" in a "?" server pointed at a command that
+// would not parse.
+const DEFAULT_WELCOME = '👋 {member} joined **{guild}** — you are member #{count}. `{prefix}help` lists commands.';
 
 /** Substitute the welcome template against safe placeholders only. */
-function renderWelcome(template, member) {
+function renderWelcome(template, member, prefix = '!') {
     const count = member?.guild?.memberCount ?? '?';
     return String(template ?? DEFAULT_WELCOME)
         .replaceAll('{member}', `<@${member?.id}>`)   // raw-id mention: works even for a member mid-kick
         .replaceAll('{guild}', clip(member?.guild?.name ?? 'the server', 100))
-        .replaceAll('{count}', String(count));
+        .replaceAll('{count}', String(count))
+        .replaceAll('{prefix}', String(prefix ?? '!'));
 }
 
 /** Roles the bot may actually assign right now (manageable + below top). */
@@ -45,11 +49,12 @@ function resolvableRoles(guild, ids) {
     return out;
 }
 
-module.exports = function setupGuildLifecycle(client) {
+module.exports = function setupGuildLifecycle(client, { config } = {}) {
     client.on(Events.GuildMemberAdd, async member => {
         try {
             const guild = member.guild;
             const s = settings.get(guild.id);
+            const prefix = s.prefix ?? config?.prefix ?? '!';
 
             if (Array.isArray(s.autoRoleIds) && s.autoRoleIds.length) {
                 const roles = resolvableRoles(guild, s.autoRoleIds);
@@ -65,7 +70,7 @@ module.exports = function setupGuildLifecycle(client) {
                     (await guild.channels.fetch(s.welcomeChannelId).catch(() => null));
                 if (channel && typeof channel.send === 'function') {
                     await channel.send({
-                        content: renderWelcome(s.welcomeMessage, member),
+                        content: renderWelcome(s.welcomeMessage, member, prefix),
                         allowedMentions: { parse: ['users'] },
                     }).catch(() => {});
                 }

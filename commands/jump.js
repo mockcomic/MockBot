@@ -5,6 +5,11 @@ module.exports = {
     name: 'jump',
     description: 'Jump to a queue position (2 = next song, negative numbers go back through history)',
     usage: 'jump <position>',
+    examples: [
+        '!jump 5 → jump to queue row 5',
+        '!jump -1 → previous song from history',
+    ],
+    notes: 'Positions match `queue`: 2 is the next song. 1 is the playing song — use `skip` for that.',
     data: new SlashCommandBuilder()
         .setName('jump')
         .setDescription('Jump to a queue position (2 = next song, negative = history)')

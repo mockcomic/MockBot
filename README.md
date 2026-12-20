@@ -59,7 +59,7 @@ maths, reply-safety helpers, data storage and listeners offline.
 Set `WEB_USER` and `WEB_PASS` in `.env` and the bot also serves an admin
 portal on port 8787 (change with `WEB_PORT`) — from the bot's machine at
 `http://127.0.0.1:8787/`, from anything else on your network at
-`http://<the bot's LAN address>:8787/`. Six tabs:
+`http://<the bot's LAN address>:8787/`. Seven tabs:
 
 - **Overview** — tag, version, uptime, gateway ping, memory, guild count,
   loaded/disabled command counts, total command executions, the most-used
@@ -83,6 +83,8 @@ portal on port 8787 (change with `WEB_PORT`) — from the bot's machine at
 - **Feedback** — the user-feedback log, newest first.
 - **Audit** — every change made through the portal, timestamped and
   attributed to the signed-in account.
+- **Logs** — the bot's persistent file log (errors-only filter, 800 newest
+  lines, plain-text download).
 
 Security notes:
 
@@ -135,15 +137,17 @@ from people who cannot run them.
 | `seek <seconds\|mm:ss>` | | `seek 90`, `seek 1:30`; refused on live streams |
 | `shuffle` | `mix` | Keeps the playing song, shuffles the rest |
 | `filter <name\|list\|clear>` | | See `filter list` for the available set |
-| `playlist <save\|load\|list\|show\|delete> [name]` | `lists` | Saved queues: 200 songs × 20 lists per server; loads with no yt-dlp lookups (`save <name> replace` overwrites) |
+| `playlist <save\|load\|list\|show\|delete> [name]` | `lists` | Saved queues: 200 songs × 20 lists per server; loads with no yt-dlp lookups (`save <name> replace` overwrites; `load <name> shuffle` randomises) |
 | `lyrics [search]` | | Genius lyrics for the playing song or any search (optional `GENIUS_TOKEN`) |
 | `autoplay <on\|off\|status>` | `auto` | When the list ends, queue the first other song of the YouTube radio mix |
 | `247` | `stay` | Keep the voice connection when idle; `leave` is the manual exit |
 | `voteskip <on\|off\|status>` | | Toggle the listener-majority skip rule for this server |
 | `sponsorblock <on\|off\|status>` | `sb` | Skip sponsor/self-promo segments on VODs using the public SponsorBlock API (per-server, opt-in) |
 | `sfx <name\|list\|add\|del>` | `sound`, `board` | Soundboard: clips you attach (`sfx add horn` + an mp3/ogg) play through the same voice pipeline — instant when idle, otherwise inserted as the next song |
+| `playnext <url \| search>` | | Drop a song — or a whole playlist with `--playlist` — in at queue position 2, right after the current song; with no queue it starts one |
+| `history` | `played`, `recent` | This server's recent plays plus the most-played tracks; the counters survive restarts |
 
-**Utility** — `help`, `ping`, `myid`, `feedback <text>`, `stats`,
+**Utility** — `help` (the list, `help <command>` for details & examples, `help music` for the player guide), `ping`, `myid`, `feedback <text>`, `stats`,
 `poll [duration] <question> [ | option | option …]`,
 `remind <when> <text>` / `remind list` / `remind cancel <id>` (durations like
 `30m`, `2h30m`, `3d`; persisted, and delivered — marked *overdue* — even after
@@ -158,7 +162,7 @@ a restart)
 `feedbacklist` 🔒(owner), `reboot` 🔒(owner), `update` 🔒(owner)
 
 **Join handling** — `welcome channel #general` greets new members (template with
-`{member} {guild} {count}`), `welcome roles @Member @Verified` auto-assigns
+`{member} {guild} {count} {prefix}`), `welcome roles @Member @Verified` auto-assigns
 them, and joins/leaves are logged to the `modlog` channel whenever one is set.
 Needs the SERVER MEMBERS privileged intent; unverified bots get a boot warning
 and the rest of the bot keeps working without it.
@@ -182,7 +186,9 @@ shows a "Creator URL" you can paste).
     "music": {
         "leaveOnEmptyAfterSeconds": 90,
         "voteSkipEnabled": true,
-        "autoplayByDefault": false
+        "autoplayByDefault": false,
+        "sponsorBlockByDefault": false,
+        "soundboardEnabled": true
     },
     "reactionRoles": {
         "enabled": true,
@@ -229,6 +235,9 @@ operation can never overwrite it:
 - `data/watch.json` — live-stream follows and current online flags
 - `data/history.json` — play history and per-track play/skip counts
 - `data/sounds/` — soundboard clips (add with `sfx add`)
+- `data/queue-resume.json` — queue snapshots so a restart re-queues what was playing
+- `data/logs/mockbot.log` — persistent file log (rotated), read by `logs` and the portal
+- (`data/README.md` lists every file the bot writes here.)
 
 A `feedback.txt` left in the repo root by an older install is moved into `data/`
 (and into the database when SQLite is active) automatically.
@@ -243,10 +252,11 @@ A `feedback.txt` left in the repo root by an older install is moved into `data/`
   `--ff-only`, the stash is popped, and `npm install` runs when the pull touched
   dependency files. Restart afterwards to load new code. If `stash pop` conflicts,
   your copy is reported as still being in the stash rather than dropped.
-- Playlist links resolve at most the first **100** entries, and each yt-dlp call is
-  bounded (30 s for a stream lookup, 60 s for playlist/search resolution) with an
-  8 MB output cap, so a stalled lookup reports an error instead of hanging the queue.
-- **Player buttons** (⏸ ⏭ 🔀 and the queue ◀ ▶) obey the same rules as the
+- Playlist links resolve every entry (there is no per-playlist song cap anymore),
+  and each yt-dlp call is bounded — 30 s for a stream lookup, 120 s for
+  playlist/search resolution — with a 32 MB stdout cap, so a stalled lookup
+  reports an error instead of hanging the queue.
+- **Player buttons** (⏸ ⏭ 🔀 🔁 loop and 📄 queue, plus the queue ◀ ▶) obey the same rules as the
   commands: in the bot's voice channel, owner exempt — the page arrows are
   view-only and work for everyone. A ⏭ click routes through the vote logic, so
   the buttons cannot bypass a vote. Stale controls on old messages answer with

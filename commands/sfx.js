@@ -42,6 +42,13 @@ module.exports = {
     aliases: ['sound', 'board'],
     description: 'Play, manage, and list soundboard clips',
     usage: 'sfx <name|list|add|del> [...]',
+    category: 'music',
+    examples: [
+        '!sfx horn → play the clip (next song if something is playing)',
+        '!sfx add horn → then attach an mp3/ogg to the command message',
+        '!sfx list · !sfx del horn',
+    ],
+    notes: 'Clips live in data/sounds/ and play through the same voice pipeline; idle = instant, mid-song = inserted as the next song.',
     data: new SlashCommandBuilder()
         .setName('sfx')
         .setDescription('Play or manage a soundboard clip')

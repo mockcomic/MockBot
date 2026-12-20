@@ -12,6 +12,10 @@ module.exports = {
     aliases: ['moveto'],
     description: 'Move a queued song to a different queue position',
     usage: 'move <position> <new position>',
+    examples: [
+        '!move 5 2 → queue row 5 becomes the next song',
+    ],
+    notes: 'Positions 2 and up only; row 1 (the playing song) never moves.',
     data: new SlashCommandBuilder()
         .setName('move')
         .setDescription('Move a queued song to another position')

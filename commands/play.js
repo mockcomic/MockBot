@@ -3,6 +3,7 @@ const crypto = require('node:crypto');
 const { play, search, searchPlaylists, resolvePlaylistDescriptor, isUrl, parseInvocation } = require('../lib/music');
 const { songLink, mdTitle } = require('../lib/musicFormat');
 const { playChannelReply } = require('../lib/musicGuards');
+const { clip } = require('../lib/respond');
 const picker = require('../lib/searchPicker');
 
 /**
@@ -15,6 +16,14 @@ module.exports = {
     aliases: ['p'],
     description: 'Play a song or playlist from a URL or search terms',
     usage: 'play <url | search terms>   (--playlist = queue the whole playlist)   (play! terms = no picker)',
+    examples: [
+        '!play never gonna rick astley → top-5 picker, choose the right hit',
+        '!play! lofi hip hop → auto-pick the #1 result',
+        '!play https://youtu.be/… → play that video straight away',
+        '!play <video-url>&list=… --playlist → queue the whole YouTube list',
+        '/play query:<playlist url> playlist:true → the same as --playlist',
+    ],
+    notes: 'URLs skip the picker. Plain search shows the top 5 songs plus up to 3 📄 playlist matches (the picker expires after 3 minutes).',
     data: new SlashCommandBuilder()
         .setName('play')
         .setDescription('Play a song or playlist from a URL or search terms')
@@ -98,7 +107,12 @@ module.exports = {
                 const what = Array.isArray(resolved?.songs)
                     ? `playlist **${mdTitle(resolved.name)}** (${resolved.songs.length} songs)`
                     : songLink(resolved);
-                return ctx.reply(`✅ Queued ${what} in **${voiceChannel.name}**.`);
+                // Same "moved to follow you" note as the direct path: distube.play
+                // joins (and moves) the bot, and alreadyIn was captured before it.
+                const movedSingle = alreadyIn && alreadyIn !== voiceChannel.id
+                    ? ` Moved from <#${alreadyIn}> to follow you.`
+                    : '';
+                return ctx.reply(`✅ Queued ${what} in **${voiceChannel.name}**.${movedSingle}`);
             }
 
             const token = crypto.randomBytes(8).toString('hex');
@@ -112,7 +126,9 @@ module.exports = {
             return ctx.reply({ ...picker.pickerPayload(query, items, token), ephemeral: true });
         } catch (err) {
             console.error('[play]', err);
-            return ctx.reply(`❌ Could not play that: ${err.message}`);
+            // yt-dlp stderr is remote text of arbitrary length: clip it or the
+            // reply can exceed Discord's 2000-char cap and be swallowed whole.
+            return ctx.reply(`❌ Could not play that: ${clip(err?.message ?? String(err), 800)}`);
         }
     },
 };

@@ -7,6 +7,11 @@ module.exports = {
     aliases: ['resume', 'unpause'],
     description: 'Pause or resume the current song',
     usage: 'pause',
+    examples: [
+        '!pause → pause · !pause again → resume (one toggle)',
+        'resume / unpause are aliases of the same toggle',
+    ],
+    notes: 'The ⏸/▶ button on the player embeds toggles the same way.',
     data: new SlashCommandBuilder().setName('pause').setDescription('Pause or resume the current song'),
 
     async execute(ctx) {

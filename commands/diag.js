@@ -86,6 +86,9 @@ module.exports = {
         if (mode === 'watch') {
             const queue = ctx.distube.getQueue(ctx.guild);
             if (!queue) return ctx.reply('❌ No active queue to watch.');
+            // The watch itself blocks 10s — over the slash 3s budget — so the
+            // reply must be deferred before the wait, like `test` mode does.
+            await ctx.defer();
             const player = queue.voice.audioPlayer;
             const conn = queue.voice.connection;
             const events = [];
@@ -136,6 +139,10 @@ module.exports = {
         }
 
         if (mode === 'test') {
+            // Defer up front: tone generation + join + 20s Ready wait all count
+            // against the slash 3s budget, and a reply after any of them needs
+            // a deferred response to land in.
+            await ctx.defer();
             // Generate a plain 440Hz tone (nothing yt-dlp-related). Prefer the
             // system ffmpeg — the bundled static build SIGSEGVs on network input.
             const ffmpeg = (() => { try { require('node:child_process').execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' }); return 'ffmpeg'; } catch { try { return require('ffmpeg-static'); } catch { return null; } } })();
@@ -153,9 +160,6 @@ module.exports = {
 
             const vch = ctx.member?.voice?.channel;
             if (!vch) return ctx.reply('Join a voice channel first.');
-            // Slash gives 3 s before "didn't respond" — the tone test needs
-            // up to 30, so defer first and edit the result in.
-            await ctx.defer?.();
             const conn = joinVoiceChannel({
                 channelId: vch.id,
                 guildId: ctx.guild.id,

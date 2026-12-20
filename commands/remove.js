@@ -12,6 +12,11 @@ module.exports = {
     aliases: ['rm'],
     description: 'Remove a song from the queue by its `queue` position, or "all" to clear the pending list',
     usage: 'remove <position | all>',
+    examples: [
+        '!remove 4 → delete queue row 4',
+        '!remove all → drop everything after the playing song',
+    ],
+    notes: 'Row 1 is playing now — use `skip` to move past it.',
     data: new SlashCommandBuilder()
         .setName('remove')
         .setDescription('Remove a queued song by position, or all pending songs')

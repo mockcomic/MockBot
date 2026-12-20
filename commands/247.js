@@ -12,6 +12,11 @@ module.exports = {
     aliases: ['stay'],
     description: 'Keep the bot in the voice channel when idle (toggle)',
     usage: '247',
+    examples: [
+        '!247 → stay in the voice channel when the room empties (toggle)',
+        '!247 again → back to leaving after the idle seconds',
+    ],
+    notes: '`leave` still disconnects manually; the idle delay is `music.leaveOnEmptyAfterSeconds` in config.',
     category: 'music',
     data: new SlashCommandBuilder()
         .setName('247')

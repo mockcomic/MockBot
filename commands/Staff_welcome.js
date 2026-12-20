@@ -7,7 +7,7 @@ const lifecycle = require('../Event_listeners/guildLifecycle');
  *
  *   welcome show                     - current config
  *   welcome channel [#ch|off]        - where to greet (off = no greeting)
- *   welcome message <template|off>   - {member} {guild} {count} placeholders
+ *   welcome message <template|off>   - {member} {guild} {count} {prefix} placeholders
  *   welcome roles @r1 @r2 ... | off  - auto-assigned roles (manageable ones)
  */
 module.exports = {
@@ -27,7 +27,7 @@ module.exports = {
                 .setName('channel').setDescription('Text channel to greet in (omit to show)')
                 .addChannelTypes(ChannelType.GuildText)))
         .addSubcommand(sub => sub
-            .setName('message').setDescription('Set the welcome text ({member} {guild} {count})')
+            .setName('message').setDescription('Set the welcome text ({member} {guild} {count} {prefix})')
             .addStringOption(o => o.setName('template').setDescription('Leave empty for the default').setMaxLength(400)))
         .addSubcommand(sub => sub
             .setName('roles').setDescription('Auto-assign roles on join')

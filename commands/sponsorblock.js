@@ -10,6 +10,12 @@ module.exports = {
     aliases: ['sb'],
     description: 'Turn sponsor-segment skipping on or off for this server',
     usage: 'sponsorblock <on|off|status>',
+    category: 'music',
+    examples: [
+        '!sponsorblock on → skip sponsor/self-promo segments on VODs',
+        '!sponsorblock status → current setting for this server',
+    ],
+    notes: 'Per-server opt-in using the public SponsorBlock API.',
     data: new SlashCommandBuilder()
         .setName('sponsorblock')
         .setDescription('Toggle SponsorBlock segment skipping')
