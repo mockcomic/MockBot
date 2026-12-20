@@ -2,6 +2,7 @@ const { SlashCommandBuilder } = require('discord.js');
 const settings = require('../lib/guildSettings');
 const { requireQueue, isBlocked } = require('../lib/musicGuards');
 const { humanListenerCount } = require('../lib/voteSkip');
+const { disconnect } = require('../lib/music');
 
 /**
  * 24/7 voice mode. While on, the idle watcher never leaves and a finished
@@ -40,14 +41,27 @@ module.exports = {
             idle?.disarm?.(guildId);
             return ctx.reply('🕐 24/7 mode on — I will stay in the voice channel even when nobody is around. `leave` disconnects me.');
         }
-        // Turning off: if the room is already empty, arm the idle timer now
-        // instead of waiting for the next voice-state event.
-        const channel = queue?.voiceChannel ?? ctx.member?.voice?.channel ?? null;
-        if (queue && channel && humanListenerCount(channel) === 0) {
+
+        const alone = `\`${ctx.config.music?.leaveOnEmptyAfterSeconds ?? 90}s\` alone`;
+        // PARKED (the queue ended but 24/7 kept the connection): nothing can
+        // ever re-arm the idle watcher — voiceIdle needs a live queue — so
+        // hang up now instead of promising a timer that cannot run.
+        if (!queue) {
+            const botChannel = ctx.guild.members.me?.voice?.channel ?? null;
+            if (botChannel) {
+                await disconnect(ctx.distube, null, guildId);
+                return ctx.reply('🕛 24/7 mode off — the queue had already ended, so I am leaving the voice channel now.');
+            }
+            return ctx.reply(`🕛 24/7 mode off — I will leave after ${alone}.`);
+        }
+
+        // Turning off with a live queue: if the room is already empty, arm
+        // the idle timer now instead of waiting for the next voice-state
+        // event.
+        const channel = queue.voiceChannel ?? ctx.member?.voice?.channel ?? null;
+        if (channel && humanListenerCount(channel) === 0) {
             idle?.arm?.(queue, channel);
         }
-        return ctx.reply(
-            `🕛 24/7 mode off — I will leave after \`${ctx.config.music?.leaveOnEmptyAfterSeconds ?? 90}s\` alone.`,
-        );
+        return ctx.reply(`🕛 24/7 mode off — I will leave after ${alone}.`);
     },
 };

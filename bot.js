@@ -58,6 +58,9 @@ const client = new Client({
     intents: [
         GatewayIntentBits.Guilds,
         GatewayIntentBits.GuildMessages,
+        // MESSAGE_REACTION_ADD/REMOVE are gated by this bit: without it the
+        // reaction-role listener and the poll vote collector never fire.
+        GatewayIntentBits.GuildMessageReactions,
         GatewayIntentBits.MessageContent, // privileged: enabled in the Developer Portal
         GatewayIntentBits.GuildVoiceStates,
     ],
@@ -97,7 +100,11 @@ const GUILD_MEMBERS_FLAG = 1 << 14;
 async function applyAllowedPrivilegedIntents() {
     const flags = await grantedIntents();
     if (flags === null || flags & GUILD_MEMBERS_FLAG) {
-        client.options.intents.add(GatewayIntentBits.GuildMembers);
+        // options.intents is a FROZEN BitField (Client freezes it at build):
+        // add() returns a NEW instance instead of mutating, so the old call
+        // silently dropped the bit and the gateway never saw it. Reassign.
+        client.options.intents = client.options.intents.add(GatewayIntentBits.GuildMembers);
+        console.log('[boot] SERVER MEMBERS granted — join welcome, auto-role and member modlog lines are active.');
     } else {
         console.warn(
             '[boot] SERVER MEMBERS intent is not granted to this application yet (bot verification), ' +

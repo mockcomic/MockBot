@@ -55,7 +55,7 @@ module.exports = {
             args: ctx.args,
             option: name => ctx.option(name),
         });
-        if (!query) return ctx.reply(`Usage: \`${ctx.config.prefix}play <url | search terms>\``);
+        if (!query) return ctx.reply(`Usage: \`${ctx.prefix}play <url | search terms>\``);
 
         // Resolving through yt-dlp takes seconds, which is over the 3s interaction
         // budget — defer first, then edit the "thinking" response.
@@ -123,7 +123,10 @@ module.exports = {
                 guildId: ctx.guild.id,
                 userId: ctx.user.id,
             });
-            return ctx.reply({ ...picker.pickerPayload(query, items, token), ephemeral: true });
+            // `ephemeral` rides the OPTIONS argument (prepare() only honours it
+            // there) — spreading it into the payload object would post the
+            // picker publicly on the prefix path.
+            return ctx.reply(picker.pickerPayload(query, items, token), { ephemeral: true });
         } catch (err) {
             console.error('[play]', err);
             // yt-dlp stderr is remote text of arbitrary length: clip it or the

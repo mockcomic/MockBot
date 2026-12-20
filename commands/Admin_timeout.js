@@ -1,6 +1,7 @@
 const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
 const { parseHumanDuration, formatDurationMs } = require('../lib/duration');
 const modlog = require('../lib/modlog');
+const { clip } = require('../lib/respond');
 
 /**
  * Native Discord timeouts — no role juggling, expires on Discord's side, and
@@ -41,12 +42,12 @@ module.exports = {
         const reason = ctx.args.slice(2).join(' ').trim().slice(0, 300) || 'no reason given';
 
         if (!targetId || !durationArg) {
-            return ctx.reply(`Usage: \`${ctx.config.prefix}timeout <@member|id> <10m|2h|off> [reason]\``, { ephemeral: true });
+            return ctx.reply(`Usage: \`${ctx.prefix}timeout <@member|id> <10m|2h|off> [reason]\``, { ephemeral: true });
         }
 
         const member = await ctx.guild.members.fetch(targetId).catch(() => null);
         if (!member) return ctx.reply('❌ That member is not in this server (timeouts need a joined member).', { ephemeral: true });
-        if (member.id === ctx.guild.members.me?.id) return ctx.reply('🤔 Timeing myself out would silence my own replies.', { ephemeral: true });
+        if (member.id === ctx.guild.members.me?.id) return ctx.reply('🤔 Timing myself out would silence my own replies.', { ephemeral: true });
         if (!member.moderatable) {
             return ctx.reply('❌ I cannot timeout that member — my highest role must be above theirs (and owners cannot be timed out).', { ephemeral: true });
         }
@@ -60,9 +61,15 @@ module.exports = {
         }
 
         try {
-            await member.timeout(ms, `MockBot: ${reason.slice(0, 400)}`);
+            // ms === 0 ("off") must become null: discord.js turns any
+            // non-null number into a timestamp, so 0 would PATCH
+            // communication_disabled_until = 1970 instead of removing the
+            // timeout (null is the documented removal).
+            await member.timeout(ms || null, `MockBot: ${reason.slice(0, 400)}`);
         } catch (err) {
-            return ctx.reply(`❌ Timeout failed: ${err.message}`, { ephemeral: true });
+            // err.message can carry remote text and any length — clip it
+            // like bot.js's command-error fallback.
+            return ctx.reply(`❌ Timeout failed: ${clip(err?.message ?? String(err), 800)}`, { ephemeral: true });
         }
 
         const who = member.toString();

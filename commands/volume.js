@@ -33,7 +33,7 @@ module.exports = {
 
         const level = Number.parseInt(ctx.args[0], 10);
         if (Number.isNaN(level) || level < MIN_VOLUME || level > MAX_VOLUME) {
-            return ctx.reply(`Usage: \`${ctx.config.prefix}volume <${MIN_VOLUME}-${MAX_VOLUME}>\` (current: ${queue.volume}%)`);
+            return ctx.reply(`Usage: \`${ctx.prefix}volume <${MIN_VOLUME}-${MAX_VOLUME}>\` (current: ${queue.volume}%)`);
         }
 
         queue.setVolume(level);

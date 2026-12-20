@@ -49,7 +49,7 @@ module.exports = {
         const enabled = stored ?? (ctx.config.music?.voteSkipEnabled ?? true);
         const origin = stored === null ? 'following the global default' : 'set for this server';
         return ctx.reply(
-            `🗳️ Vote skip is **${enabled ? 'on' : 'off'}** here (${origin}) — change with \`${ctx.config.prefix}voteskip on|off\`.`,
+            `🗳️ Vote skip is **${enabled ? 'on' : 'off'}** here (${origin}) — change with \`${ctx.prefix}voteskip on|off\`.`,
         );
     },
 };

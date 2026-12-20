@@ -174,10 +174,10 @@ module.exports = {
             .map(t => t.name);
 
         if (sub === 'show' || !sub) {
-            return ctx.reply({
-                embeds: [new EmbedBuilder().setColor(0x5865f2).setDescription(renderShow(ctx.guild, s, ctx.config, disabledHere))],
-                ...E,
-            });
+            // `ephemeral` rides the OPTIONS argument (like every sibling reply
+            // here): prepare() only honours it there — spreading it into the
+            // content object posts the embed publicly on the prefix path.
+            return ctx.reply({ embeds: [new EmbedBuilder().setColor(0x5865f2).setDescription(renderShow(ctx.guild, s, ctx.config, disabledHere))] }, E);
         }
 
         if (sub === 'set' || sub === 'reset') {

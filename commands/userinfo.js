@@ -14,24 +14,43 @@ const ID_RE = /^\d{17,20}$/;
 
 /** Resolve the target from a slash option, mention, raw id, or reply. */
 async function resolveTarget(ctx) {
+    // A member-fetch miss does not mean "no such account": banned/kicked
+    // users are simply not members, so fall back to the bare User. execute()
+    // answers with the account alone instead of silently rendering the
+    // caller, which made a failed lookup indistinguishable from !userinfo
+    // with no argument.
+    const asMember = async id => {
+        const fetched = await ctx.guild.members.fetch(id).catch(() => null);
+        if (fetched) return fetched;
+        return await ctx.client?.users?.fetch(id).catch(() => null);
+    };
     const raw = ctx.option?.('user');
     if (raw) {
-        const fetched = await ctx.guild.members.fetch(String(raw.id ?? raw)).catch(() => null);
-        if (fetched) return fetched;
+        const target = await asMember(String(raw.id ?? raw));
+        if (target) return target;
     }
     const arg = String(ctx.args?.[0] ?? '').trim();
     if (arg) {
         const id = arg.match(MENTION_RE)?.[1] ?? (ID_RE.test(arg) ? arg : null);
         if (id) {
-            const fetched = await ctx.guild.members.fetch(id).catch(() => null);
-            if (fetched) return fetched;
+            const target = await asMember(id);
+            if (target) return target;
         }
     }
-    // Replying to someone's message targets their message (prefix UX).
-    const referenced = ctx.message?.references?.message;
-    if (!arg && referenced?.author && ctx.message?.messageReference) {
-        const fetched = await ctx.guild.members.fetch(referenced.author.id).catch(() => null);
-        return fetched ?? referenced;
+    // Replying to someone's message targets their message (prefix UX). The
+    // reference carries ids only (discord.js: Message#reference), so resolve
+    // the referenced message through its channel to reach the author.
+    const reference = ctx.message?.reference;
+    if (!arg && reference?.messageId) {
+        const channel = ctx.guild?.channels?.cache.get(reference.channelId)
+            ?? await ctx.guild?.channels.fetch(reference.channelId).catch(() => null);
+        const referenced = channel?.messages
+            ? await channel.messages.fetch(reference.messageId).catch(() => null)
+            : null;
+        if (referenced?.author) {
+            const fetched = await ctx.guild.members.fetch(referenced.author.id).catch(() => null);
+            return fetched ?? referenced.author;
+        }
     }
     return ctx.member ?? ctx.user;
 }

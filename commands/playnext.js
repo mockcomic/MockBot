@@ -61,7 +61,7 @@ module.exports = {
             args: ctx.args,
             option: name => ctx.option(name),
         });
-        if (!query) return ctx.reply(`Usage: \`${ctx.config.prefix}playnext <url | search terms>\``);
+        if (!query) return ctx.reply(`Usage: \`${ctx.prefix}playnext <url | search terms>\``);
 
         // Resolving through yt-dlp takes seconds — over the 3s interaction
         // budget — so defer first, then edit the reply (same as `play`).

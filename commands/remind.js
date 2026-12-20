@@ -37,7 +37,7 @@ module.exports = {
         if (cancelId) {
             const existing = reminders.find(cancelId);
             if (!existing || existing.guildId !== String(ctx.guild?.id)) {
-                return ctx.reply(`❌ No reminder with id \`${clip(cancelId, 20)}\` here. IDs: \`${ctx.config.prefix}remind list\``, { ephemeral: true });
+                return ctx.reply(`❌ No reminder with id \`${clip(cancelId, 20)}\` here. IDs: \`${ctx.prefix}remind list\``, { ephemeral: true });
             }
             if (existing.userId !== String(userId) && !isOwner(userId)) {
                 return ctx.reply('❌ That is somebody else’s reminder.', { ephemeral: true });

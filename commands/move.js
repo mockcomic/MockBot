@@ -1,6 +1,7 @@
 const { SlashCommandBuilder } = require('discord.js');
 const { requireQueue, isBlocked } = require('../lib/musicGuards');
 const { songLink } = require('../lib/musicFormat');
+const queueResume = require('../lib/queueResume');
 
 /**
  * Reorder the queue without removing and re-adding: same splice mechanism as
@@ -32,7 +33,7 @@ module.exports = {
         const from = Number(ctx.option('position') ?? ctx.args[0]);
         const to = Number(ctx.option('to') ?? ctx.args[1]);
         if (!Number.isInteger(from) || !Number.isInteger(to)) {
-            return ctx.reply(`Usage: \`${ctx.config.prefix}move <position> <new position>\` — numbers from \`${ctx.config.prefix}queue\`.`);
+            return ctx.reply(`Usage: \`${ctx.prefix}move <position> <new position>\` — numbers from \`${ctx.prefix}queue\`.`);
         }
 
         const count = queue.songs.length;
@@ -44,6 +45,7 @@ module.exports = {
 
         const [song] = queue.songs.splice(from - 1, 1);
         queue.songs.splice(to - 1, 0, song);
+        queueResume.snapshotQueue(queue); // keep the restart snapshot in step (see playnext)
         return ctx.reply(`↔️ Moved ${songLink(song)} from position ${from} to position ${to}.`);
     },
 };

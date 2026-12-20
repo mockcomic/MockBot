@@ -40,15 +40,23 @@ module.exports = {
         if (isBlocked(guard)) return ctx.reply(guard.reply);
         const { queue } = guard;
 
-        const mode = MODES[String(ctx.args[0] ?? '').toLowerCase()];
+        const key = String(ctx.args[0] ?? '').toLowerCase();
+        // Object.hasOwn, not a bare lookup: MODES is a plain literal, so
+        // `repeat constructor`/`repeat toString` resolve through
+        // Object.prototype and feed a Function to setRepeatMode (a generic
+        // DisTube error) instead of the friendly usage reply below.
+        const mode = Object.hasOwn(MODES, key) ? MODES[key] : undefined;
         if (mode === undefined) {
             return ctx.reply(
                 `Current repeat mode: **${loopLabel(queue.repeatMode)}**. ` +
-                `Usage: \`${ctx.config.prefix}repeat <off | song | queue>\``,
+                `Usage: \`${ctx.prefix}repeat <off | song | queue>\``,
             );
         }
 
+        // setRepeatMode() TOGGLES a re-set mode back to off (distube
+        // Queue#setRepeatMode: repeatMode === mode -> 0), so confirm the
+        // mode the queue actually ended up in, not the one requested.
         queue.setRepeatMode(mode);
-        return ctx.reply(`🔁 Repeat mode set to **${loopLabel(mode)}**.`);
+        return ctx.reply(`🔁 Repeat mode set to **${loopLabel(queue.repeatMode)}**.`);
     },
 };

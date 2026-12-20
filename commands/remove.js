@@ -1,6 +1,7 @@
 const { SlashCommandBuilder } = require('discord.js');
 const { requireQueue, isBlocked } = require('../lib/musicGuards');
 const { songLink } = require('../lib/musicFormat');
+const queueResume = require('../lib/queueResume');
 
 /**
  * DisTube v5 has no Queue#remove(position), and its own jump() mutates
@@ -30,10 +31,14 @@ module.exports = {
         const { queue } = guard;
 
         const raw = String(ctx.args[0] ?? '').trim().toLowerCase();
-        if (!raw) return ctx.reply(`Usage: \`${ctx.config.prefix}remove <position | all>\``);
+        if (!raw) return ctx.reply(`Usage: \`${ctx.prefix}remove <position | all>\``);
 
         if (raw === 'all') {
             const removed = queue.songs.splice(1);
+            // The restart snapshot must see the shorter queue: a SIGKILL
+            // before the next add would otherwise replay it (playnext
+            // refreshes the same way after its insert).
+            if (removed.length) queueResume.snapshotQueue(queue);
             return ctx.reply(removed.length
                 ? `🗑️ Removed ${removed.length} queued song(s). The playing song continues.`
                 : 'There was nothing queued after the playing song.');
@@ -41,7 +46,7 @@ module.exports = {
 
         const position = Number.parseInt(raw, 10);
         if (Number.isNaN(position) || position < 1) {
-            return ctx.reply(`Position must be a whole number from the \`${ctx.config.prefix}queue\` list (or "all").`);
+            return ctx.reply(`Position must be a whole number from the \`${ctx.prefix}queue\` list (or "all").`);
         }
         if (position === 1) {
             return ctx.reply('Song 1 is playing now — use `skip` to move past it or `stop` to end playback.');
@@ -51,6 +56,7 @@ module.exports = {
         }
 
         const [removed] = queue.songs.splice(position - 1, 1);
+        queueResume.snapshotQueue(queue); // keep the restart snapshot in step
         return ctx.reply(`🗑️ Removed ${songLink(removed)} (was position ${position}).`);
     },
 };

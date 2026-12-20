@@ -15,8 +15,12 @@ module.exports = {
     data: new SlashCommandBuilder().setName('invite').setDescription('Get an invite link to this server'),
 
     async execute(ctx) {
-        if (ctx.guild.vanityURLCode) {
-            return ctx.reply(`🔗 discord.gg/${ctx.guild.vanityURLCode}`);
+        // vanityURLCode is only assigned by fetchVanityData() — the cached
+        // Guild reads null even when a vanity URL exists, so ask for it.
+        // No vanity (or no MANAGE_GUILD to look) just falls through.
+        const vanity = await ctx.guild.fetchVanityData?.().catch(() => null);
+        if (vanity?.code) {
+            return ctx.reply(`🔗 discord.gg/${vanity.code}`);
         }
         const invite = await ctx.channel.createInvite({
             maxAge: 0,

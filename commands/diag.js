@@ -18,6 +18,7 @@ const {
  *                  and the audio resource byte counters
  *   !diag watch    stream AudioPlayer/VoiceConnection state changes + counters
  *                  for 10s (proves whether packets are actually produced/sent)
+ *   !diag deps     remote @discordjs/voice dependency report + DAVE load check
  *   !diag test     bypass yt-dlp/ffmpeg entirely: play a locally generated
  *                  6s 440Hz ogg/opus tone through the same voice pipeline
  *
@@ -73,7 +74,7 @@ function snapshot(ctx) {
 module.exports = {
     name: 'diag',
     description: 'Voice diagnostics (temporary)',
-    usage: 'diag [watch|test]',
+    usage: 'diag [deps|watch|test]',
     data: new SlashCommandBuilder()
         .setName('diag')
         .setDescription('Voice diagnostics (temporary)')

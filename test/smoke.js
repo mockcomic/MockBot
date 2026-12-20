@@ -536,6 +536,26 @@ await check('Context slash multi-reply uses followUp', async () => {
     assert.strictEqual(calls[1][1], 'two');
 });
 
+await check('Context slash reply wraps bare strings (non-deferred)', async () => {
+    // The old path spread the payload: prepare() collapses a single string
+    // to a bare string, and {...'one'} yields {0:'o',1:'n',2:'e'} with no
+    // content key — Discord rejected the reply. The deferred multi-reply
+    // test above takes the editReply path, so nothing pinned the first-
+    // reply shape until now.
+    const calls = [];
+    const interaction = {
+        user: { id: '3' }, guild: {}, channel: {}, member: {},
+        deferred: false, replied: false,
+        reply: async c => { calls.push(c); return { resource: { message: { id: 'm1' } } }; },
+        fetchReply: async () => ({ id: 'm1' }),
+    };
+    const ctx = new Context({ client: {}, distube: {}, config: {}, commands: new Map(), interaction });
+    await ctx.reply('hello');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].content, 'hello', 'string payload becomes the content key');
+    assert.equal(calls[0].withResponse, true, 'withResponse still attached');
+});
+
 await check('Context.editReply reuses the message it sent', async () => {
     const edits = [];
     const ctx = new Context({
@@ -814,6 +834,39 @@ await check('portal admin API: csrf, settings, toggles, guild detail, audit', as
         await expectFail('/api/settings', { path: 'reactionRoles.roles', value: '[{"emoji":"1️⃣"}]' }, 400, 'roles without name/roleId refused');
         await expectFail('/api/settings', { path: 'not.a.setting', value: 1 }, 400, 'unlisted paths are not editable');
 
+        // The GLOBAL prefix field honours the same grammar as `prefix set`
+        // (the guild path already did, below): without this the field could
+        // store '@'/'>'/an interior space, and every message then parsed as
+        // a command — startsWith(prefix) with '@' eats mention-styled text.
+        await expectFail('/api/settings', { path: 'prefix', value: '@h' }, 400, 'global prefix rejects mention collisions');
+        await expectFail('/api/settings', { path: 'prefix', value: '>' }, 400, 'global prefix rejects blockquote prefix');
+        await expectFail('/api/settings', { path: 'prefix', value: 'a b' }, 400, 'global prefix rejects interior spaces');
+
+        // The roles override is revertable like every other one: the revert
+        // posted null straight into coerceRoles (array-only) and always 400'd.
+        rr = await api('/api/settings', { path: 'reactionRoles.roles', value: null });
+        assert.ok(rr.ok, 'roles revert works');
+        assert.ok(!('reactionRoles.roles' in runtimeConfig.listOverrides()), 'roles override gone after revert');
+        // A path outside the schema can still be REVERTED (hand-edited or
+        // restored keys) but never written.
+        runtimeConfig.set('music.handEdited', 1);
+        rr = await api('/api/settings', { path: 'music.handEdited', value: null });
+        assert.ok(rr.ok, 'unlisted path reverts');
+        assert.ok(!('music.handEdited' in runtimeConfig.listOverrides()), 'hand-edited override gone');
+        await expectFail('/api/settings', { path: 'music.handEdited', value: 2 }, 400, 'unlisted paths stay un-writable');
+
+        // A top-level null body is valid JSON but every route derefs body.*:
+        // it must 400, not 500.
+        await expectFail('/api/settings', null, 400, 'null body refused');
+
+        // Oversized body: a real 413 response (the old readBody destroyed the
+        // socket before the response, and the route misreported 400).
+        const bigRes = await fetch(`${base}/api/settings`, {
+            method: 'POST', headers: { cookie, 'content-type': 'application/json', 'x-csrf-token': csrf },
+            body: JSON.stringify({ path: 'prefix', value: 'x'.repeat(70 * 1024) }),
+        });
+        assert.equal(bigRes.status, 413, 'oversized body gets 413');
+
         // Guild settings.
         // The portal honours the same prefix grammar as `prefix set`
         // (PREFIX_RE): '#' is valid, '@'/'>' are mention collisions.
@@ -832,6 +885,16 @@ await check('portal admin API: csrf, settings, toggles, guild detail, audit', as
         assert.equal(guildSettings.get('g-admin').autoRoleIds.length, 5, 'only 5 auto-role ids kept');
         assert.ok((rr.notes || []).some(n => /prefix kept first 5/.test(n)), 'the prefix slice is reported');
         assert.ok((rr.notes || []).some(n => /auto-role ids kept first 5/.test(n)), 'the id slice is reported');
+        // A stored welcome text with a link (settable from Discord before the
+        // shared rule existed) must not 400 a later save of a DIFFERENT
+        // field: the client always re-sends the pre-filled value, so the
+        // unchanged value skips the plain-text check.
+        guildSettings.patch('g-admin', { welcomeMessage: 'rules: https://example.com' });
+        rr = await api('/api/guild/settings', { guildId: 'g-admin', patch: { welcomeMessage: 'rules: https://example.com', djRoleId: '999999999999999999' } });
+        assert.ok(rr.ok, 'unchanged trap value re-saves with a different field');
+        await expectFail('/api/guild/settings', { guildId: 'g-admin', patch: { welcomeMessage: 'new <b> text' } }, 400, 'new welcome text must be plain');
+        await expectFail('/api/guild/settings', { guildId: 'g-admin', patch: 5 }, 400, 'primitive patch refused');
+        guildSettings.patch('g-admin', { welcomeMessage: null });
         rr = await api('/api/guild/reset', { guildId: 'g-admin' });
         assert.ok(/settings, command overrides and usage stats/.test(rr.message), 'reset names its full blast radius');
 
@@ -879,6 +942,14 @@ await check('portal admin API: csrf, settings, toggles, guild detail, audit', as
         const errApi = await (await fetch(`${base}/api/logs?errors=1`, { headers: { cookie } })).json();
         assert.ok(errApi.lines.some(l => /\sERROR\s/.test(l)), 'errors=1 keeps ERROR lines');
         assert.ok(!errApi.lines.some(l => /must land in the file log/.test(l)), 'errors=1 drops INFO lines');
+        // The Logs tab's "(older lines omitted)" flag is now sent by the
+        // server (the client already rendered data.truncated — dead text).
+        const pad = [];
+        for (let i = 0; i < 850; i += 1) pad.push(`2026-01-01T00:00:00.000Z INFO smoke pad ${i}`);
+        require('node:fs').appendFileSync(logSink.FILE, pad.join('\n') + '\n');
+        const truncApi = await (await fetch(`${base}/api/logs?errors=0`, { headers: { cookie } })).json();
+        assert.equal(truncApi.lines.length, 800, 'tail caps at LOGS_LIMIT');
+        assert.equal(truncApi.truncated, true, 'the cap is reported to the client');
         const raw = await fetch(`${base}/logs.txt`, { headers: { cookie } });
         assert.equal(raw.status, 200);
         assert.match(raw.headers.get('content-disposition'), /attachment; filename="mockbot\.log"/);
@@ -970,9 +1041,29 @@ await check('portal password can be stored as a hash; allowlist gates addresses'
     }
 });
 
+// The header's own example uses trailing dots ("127.,192.168.0."): the
+// matcher strips them so the documented form works.
+await check('portal allowlist strips trailing dots from the documented example', async () => {
+    const dotted = await startPortal({
+        client: { guilds: { cache: { values: () => [] } } },
+        distube: {},
+        env: { WEB_USER: 'admin', WEB_PASS: 'p', WEB_ALLOWLIST: '127.,10.99.' },
+        port: 0,
+        log: quiet,
+    });
+    try {
+        const r = await fetch(`http://127.0.0.1:${dotted.port}/login`);
+        assert.equal(r.status, 200, 'a trailing-dot prefix admits the address (the documented example)');
+    } finally {
+        dotted.close();
+    }
+});
+
 await check('portal backup restores stores and re-reads them live', async () => {
     const guildSettings = require('../lib/guildSettings');
     const runtimeConfig = require('../lib/runtimeConfig');
+    const commandToggles = require('../lib/commandToggles');
+    const usage = require('../lib/usage');
     const fakeClient = { guilds: { cache: { size: 0, values: () => [] } } };
     const portal = await startPortal({
         client: fakeClient,
@@ -998,18 +1089,24 @@ await check('portal backup restores stores and re-reads them live', async () => 
             return { status: res.status, payload: await res.json().catch(() => ({})) };
         };
 
-        // Export must contain the four stores keyed (null allowed for missing).
+        // Export must contain the six stores keyed (null allowed for missing).
         const exp = await postJson('/api/backup', {}); // no body.stores -> 400
         assert.equal(exp.status, 400, 'restore without stores object is refused');
 
         guildSettings.patch('g-backup', { prefix: 'live!' });
         const bundle = await (await fetch(`${base}/api/backup`, { headers: { cookie } })).json();
         assert.ok(bundle.stores && 'guilds.json' in bundle.stores, 'export carries guilds.json');
+        // The reset confirm promises command overrides and usage stats are
+        // recoverable — the export (and restore) must carry them too.
+        assert.ok('command-toggles.json' in bundle.stores, 'export carries command-toggles.json');
+        assert.ok('usage.json' in bundle.stores, 'export carries usage.json');
 
         // Restore a crafted bundle: prefix flipped, junk runtime keys dropped.
+        // The prefix must satisfy the shared grammar (PREFIX_RE ≤ 5 chars):
+        // restore validates VALUES now, not just shapes.
         const res = await postJson('/api/backup', {
             stores: {
-                'guilds.json': { guilds: { 'g-backup': { prefix: 'restored!' } } },
+                'guilds.json': { guilds: { 'g-backup': { prefix: 'r!st!' } } },
                 'runtime-config.json': { 'music.autoplayByDefault': true, 'Bad Key!': 'junk' },
             },
         });
@@ -1017,13 +1114,105 @@ await check('portal backup restores stores and re-reads them live', async () => 
         assert.deepEqual(res.payload.restored.sort(), ['guilds.json', 'runtime-config.json']);
         // The live process must see the restore WITHOUT a restart — the old
         // no-op load() returned the stale cache and the next write clobbered.
-        assert.equal(guildSettings.get('g-backup').prefix, 'restored!', 'restore takes effect live');
+        assert.equal(guildSettings.get('g-backup').prefix, 'r!st!', 'restore takes effect live');
         const overrides = runtimeConfig.listOverrides();
         assert.equal(overrides['music.autoplayByDefault'], true, 'valid override kept');
         assert.ok(!('Bad Key!' in overrides), 'non-dot-path override filtered out');
 
+        // Restore validates VALUES through the same grammar the live
+        // endpoints enforce: a well-shaped but impossible bundle must 400
+        // with nothing written ({"cooldowns.default":"abc"} → NaN → every
+        // cooldown off bot-wide; {"prefix":""} → the prefix gate gone).
+        const badBundle = stores => postJson('/api/backup', { stores });
+        let bad = await badBundle({ 'runtime-config.json': { 'cooldowns.default': 'abc' } });
+        assert.equal(bad.status, 400, 'NaN cooldown refused');
+        assert.match(bad.payload.error ?? '', /cooldowns\.default/);
+        bad = await badBundle({ 'runtime-config.json': { prefix: '' } });
+        assert.equal(bad.status, 400, 'empty prefix refused (the gate would be gone)');
+        bad = await badBundle({ 'runtime-config.json': { 'music.leaveOnEmptyAfterSeconds': 1e21 } });
+        assert.equal(bad.status, 400, 'out-of-range int refused');
+        bad = await badBundle({ 'guilds.json': { guilds: { g1: { prefix: '@bad' } } } });
+        assert.equal(bad.status, 400, 'guild prefix grammar enforced on restore');
+        bad = await badBundle({ 'guilds.json': { guilds: { g1: { welcomeMessage: 'x'.repeat(401) } } } });
+        assert.equal(bad.status, 400, 'oversized welcome refused');
+        bad = await badBundle({ 'guilds.json': { guilds: { g1: { welcomeMessage: 'see https://example.com' } } } });
+        assert.equal(bad.status, 400, 'link welcome refused');
+        bad = await badBundle({ 'guilds.json': { guilds: { g1: { autoRoleIds: ['123456789012345678', '123456789012345679', '123456789012345680', '123456789012345681', '123456789012345682', '123456789012345683'] } } } });
+        assert.equal(bad.status, 400, 'auto-role cap enforced on restore');
+        bad = await badBundle({ 'guilds.json': { guilds: { g1: { twentyFourSeven: 'yes' } } } });
+        assert.equal(bad.status, 400, 'bool strings refused on restore');
+        assert.ok(!('cooldowns.default' in runtimeConfig.listOverrides()), 'refused values never land');
+        // Prototype-chain store keys are ignored, not crashers: `in` let
+        // toString/__proto__ through to path.dirname, half-restoring.
+        const protoRes = await postJson('/api/backup', JSON.parse('{"stores":{"guilds.json":{"guilds":{}},"toString":{"x":1},"__proto__":{"y":2}}}'));
+        assert.equal(protoRes.status, 200, 'proto-chain store keys ignored');
+        assert.deepEqual(protoRes.payload.restored, ['guilds.json']);
+
+        // A valid bundle round-trips the two new stores as well.
+        commandToggles.setGlobal('poll', false);
+        usage.record('g-backup', 'play');
+        usage.persist(); // flush now — the export reads the file, not memory
+        const bundle2 = await (await fetch(`${base}/api/backup`, { headers: { cookie } })).json();
+        assert.ok(bundle2.stores['command-toggles.json'], 'toggles export non-null after a change');
+        assert.ok(bundle2.stores['usage.json'], 'usage export non-null after a record');
+        const res2 = await postJson('/api/backup', {
+            stores: {
+                'command-toggles.json': bundle2.stores['command-toggles.json'],
+                'usage.json': bundle2.stores['usage.json'],
+            },
+        });
+        assert.equal(res2.status, 200, 'new stores restore');
+        assert.equal(commandToggles.enabled('poll'), false, 'toggles restored live');
+        assert.equal(usage.total('play', 'g-backup'), 1, 'usage restored live');
+
         guildSettings.reset('g-backup');
         runtimeConfig.set('music.autoplayByDefault', null);
+        commandToggles.setGlobal('poll', true);
+        usage.clearGuild('g-backup');
+    } finally {
+        portal.close();
+    }
+});
+
+await check('portal music ops and body guards: strict values, 400s not 5xx', async () => {
+    const fakeQueue = { volume: 80, songs: [null], repeatMode: 0, playing: null };
+    let lastVol = null;
+    const portal = await startPortal({
+        client: { guilds: { cache: { size: 1, values: () => [{ id: 'g-music', name: 'Music Guild', memberCount: 1, channels: { cache: new Map() } }] } } },
+        distube: { getQueue: () => fakeQueue, setVolume: (q, v) => { lastVol = v; } },
+        commands: new Map(),
+        env: { WEB_USER: 'admin', WEB_PASS: 'correct horse' },
+        port: 0,
+        log: quiet,
+    });
+    const base = `http://127.0.0.1:${portal.port}`;
+    try {
+        const r = await fetch(`${base}/login`, { ...(await loginAttempt(base, 'admin', 'correct horse')), redirect: 'manual' });
+        const cookie = String(r.headers.get('set-cookie')).split(/,(?=mockbot_session=)/)[0].split(';')[0];
+        const page = await (await fetch(`${base}/`, { headers: { cookie } })).text();
+        const csrf = page.match(/data-csrf="([0-9a-f]{32})"/)[1];
+        const postJson = async (path, body) => {
+            const res = await fetch(`${base}${path}`, {
+                method: 'POST',
+                headers: { cookie, 'content-type': 'application/json', 'x-csrf-token': csrf },
+                body: JSON.stringify(body),
+            });
+            return { status: res.status, payload: await res.json().catch(() => ({})) };
+        };
+        // Volume: Number() coercion let [50]→50, true→1 and ''→0 (silent
+        // mute) through; only real numbers (or numeric strings) count.
+        for (const value of [[50], true, '', 'abc', null]) {
+            const bad = await postJson('/api/music', { guildId: 'g-music', op: 'volume', value });
+            assert.equal(bad.status, 400, `volume ${JSON.stringify(value)} refused, got ${bad.status}`);
+        }
+        let ok = await postJson('/api/music', { guildId: 'g-music', op: 'volume', value: '75' });
+        assert.equal(ok.status, 200, 'numeric string volume accepted');
+        assert.equal(lastVol, 75, 'setVolume got the parsed number');
+        ok = await postJson('/api/music', { guildId: 'g-music', op: 'volume', value: 120 });
+        assert.equal(ok.status, 200, '120 accepted (queue-wide range)');
+        // A null body / primitive patch must 400, not 500.
+        assert.equal((await postJson('/api/music', null)).status, 400, 'null body refused');
+        assert.equal((await postJson('/api/guild/settings', { guildId: 'g-music', patch: 5 })).status, 400, 'primitive patch refused');
     } finally {
         portal.close();
     }
@@ -1700,7 +1889,10 @@ await check('leave and disconnect destroy the voice connection, not just the pla
     const { disconnect } = require('../lib/music');
     const calls = [];
     const distube = { voices: { leave: id => calls.push(['leave', id]) } };
-    const queue = { id: 'g-leave', songs: [{}], stop: async () => { calls.push(['stop']); } };
+    // voiceChannel: the C16 requireQueue guard resolves the voice channel
+    // from the queue first; the stub queue must carry one, or the guard
+    // dereferences guild.channels.cache of an undefined channels map.
+    const queue = { id: 'g-leave', voiceChannel: { id: 'vc', name: 'vc' }, songs: [{}], stop: async () => { calls.push(['stop']); } };
 
     await disconnect(distube, queue);
     assert.deepEqual(calls, [['stop'], ['leave', 'g-leave']], 'stop then leave, keyed by the queue guild');
@@ -2050,8 +2242,12 @@ await check('watch parses twitch and youtube inputs into the right platform', ()
 
     assert.deepEqual(parseInput('Pokimane'), { platform: 'twitch', channel: 'pokimane' });
     assert.deepEqual(parseInput('https://twitch.tv/shroud'), { platform: 'twitch', channel: 'shroud' });
-    assert.deepEqual(parseInput('https://www.youtube.com/channel/UCabc123def456hi'), { platform: 'youtube', channel: 'ucabc123def456hi' });
-    assert.deepEqual(parseInput('UCabc123def456hi'), { platform: 'youtube', channel: 'ucabc123def456hi' });
+    assert.deepEqual(parseInput('https://www.youtube.com/channel/UCabc123def456hi'), { platform: 'youtube', channel: 'UCabc123def456hi' });
+    assert.deepEqual(parseInput('UCabc123def456hi'), { platform: 'youtube', channel: 'UCabc123def456hi' });
+    // YouTube channel ids keep their typed case end-to-end (store →
+    // channels.list → live-map key → announce link); only twitch logins
+    // lowercase.
+    assert.deepEqual(parseInput('https://twitch.tv/PokiMane'), { platform: 'twitch', channel: 'pokimane' });
     assert.equal(parseInput('@xqc').platform, 'youtube', 'a bare handle routes to youtube');
     assert.equal(parseInput('@xqc').handle, true, 'handles are flagged for the id-guidance reply');
     assert.equal(parseInput('not a channel!!'), null, 'junk is rejected');

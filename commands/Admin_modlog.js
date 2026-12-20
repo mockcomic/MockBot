@@ -32,7 +32,7 @@ module.exports = {
             if (arg) return ctx.reply('📋 Modlog turned off.', { ephemeral: true });
             return ctx.reply(
                 current
-                    ? `📋 Modlog posts to <#${current}>. Set another with \`${ctx.config.prefix}modlog #channel\`, or \`off\`.`
+                    ? `📋 Modlog posts to <#${current}>. Set another with \`${ctx.prefix}modlog #channel\`, or \`off\`.`
                     : '📋 No modlog channel set — `modlog #channel` starts one.',
                 { ephemeral: true },
             );

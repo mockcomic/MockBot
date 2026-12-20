@@ -30,7 +30,8 @@ Raspberry Pi 4.
    |---|---|
    | `TOKEN` | Discord bot token (required) |
    | `OWNER` | Your Discord user ID — unlocks owner-only commands and lets you control playback from anywhere |
-   | `MOCKBOT_DATA_DIR` | Optional: where the feedback log and menu ids live (default `./data`) |
+   | `MOCKBOT_DATA_DIR` | Optional: root of every runtime store — per-guild settings, playlists, reminders, reaction-role menus, portal overrides, usage counters, audit log, play history, watch list, queue-resume snapshots and soundboard clips (default `./data`; see [data/README.md](data/README.md)) |
+   | `MOCKBOT_LOG_DIR` / `MOCKBOT_LOG_MAX_BYTES` / `MOCKBOT_LOG_KEEP` | Optional: file-log location, rotation size cap and kept archives (default `./data/logs`, 2 MB × 3) |
    | `WEB_USER` + `WEB_PASS` | Optional: enables the web portal (see [Web portal](#web-portal)) |
    | `WEB_PASS_HASH` | Optional instead of `WEB_PASS`: sha256 hex digest, keeps the password out of `.env` |
    | `WEB_USERS` | Optional: named accounts `user:sha256hex,user2:sha256hex` — the audit log records who changed what |
@@ -147,7 +148,11 @@ from people who cannot run them.
 | `playnext <url \| search>` | | Drop a song — or a whole playlist with `--playlist` — in at queue position 2, right after the current song; with no queue it starts one |
 | `history` | `played`, `recent` | This server's recent plays plus the most-played tracks; the counters survive restarts |
 
-**Utility** — `help` (the list, `help <command>` for details & examples, `help music` for the player guide), `ping`, `myid`, `feedback <text>`, `stats`,
+**Utility** — `help` (the list, `help <command>` for details & examples, `help music` for the player guide), `ping`, `myid`,
+`avatar [@user]`, `userinfo [@user]`, `serverinfo`, `roleinfo <role>`, `invite`,
+`config <show|set|reset|disable>`, `diag [deps|watch|test]`,
+`sleep <duration|queue|end>` (a timer that pauses or stops playback),
+`feedback <text>`, `stats`,
 `poll [duration] <question> [ | option | option …]`,
 `remind <when> <text>` / `remind list` / `remind cancel <id>` (durations like
 `30m`, `2h30m`, `3d`; persisted, and delivered — marked *overdue* — even after
@@ -159,7 +164,7 @@ a restart)
 `welcome <show|channel|message|roles>` 🔒(Manage Server),
 `dj <show|role|channel>` 🔒(Manage Server),
 `watch <list|add <channel>|remove <channel>>` 🔒(Manage Server),
-`feedbacklist` 🔒(owner), `reboot` 🔒(owner), `update` 🔒(owner)
+`feedbacklist` 🔒(owner), `logs` 🔒(owner), `reboot` 🔒(owner), `update` 🔒(owner)
 
 **Join handling** — `welcome channel #general` greets new members (template with
 `{member} {guild} {count} {prefix}`), `welcome roles @Member @Verified` auto-assigns
@@ -250,7 +255,8 @@ A `feedback.txt` left in the repo root by an older install is moved into `data/`
   need root.
 - **`update` is non-destructive**: local edits are stashed, the pull is
   `--ff-only`, the stash is popped, and `npm install` runs when the pull touched
-  dependency files. Restart afterwards to load new code. If `stash pop` conflicts,
+  dependency files. A clean pull restarts the bot automatically to load the new
+  code — pass `--no-restart` to stage the changes only. If `stash pop` conflicts,
   your copy is reported as still being in the stash rather than dropped.
 - Playlist links resolve every entry (there is no per-playlist song cap anymore),
   and each yt-dlp call is bounded — 30 s for a stream lookup, 120 s for

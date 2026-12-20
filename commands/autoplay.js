@@ -60,7 +60,7 @@ module.exports = {
             ? ` · autoplay songs in a row: ${state.chain}/${autoplay.MAX_CHAIN} · recent failures: ${state.failures}/${autoplay.MAX_FAILURES}`
             : '';
         return ctx.reply(
-            `📻 Autoplay is **${enabled ? 'on' : 'off'}** here (change with \`${ctx.config.prefix}autoplay on|off\`)${brakes}.`,
+            `📻 Autoplay is **${enabled ? 'on' : 'off'}** here (change with \`${ctx.prefix}autoplay on|off\`)${brakes}.`,
         );
     },
 };

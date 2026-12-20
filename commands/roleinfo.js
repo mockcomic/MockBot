@@ -21,7 +21,7 @@ module.exports = {
     async execute(ctx) {
         const raw = String(ctx.option('role') ?? ctx.args?.[0] ?? '').trim()
             .replace(/^<@&(\d+)>$/, '$1');
-        if (!raw) return ctx.reply(`Usage: \`${ctx.config.prefix}roleinfo <@role | name>\``);
+        if (!raw) return ctx.reply(`Usage: \`${ctx.prefix}roleinfo <@role | name>\``);
 
         const role = ctx.guild.roles.cache.get(raw)
             ?? ctx.guild.roles.cache.find(r => r.name.toLowerCase() === raw.toLowerCase());

@@ -7,6 +7,10 @@ const crypto = require('node:crypto');
 // !config); the portal must honour the same rule or it can store a prefix —
 // e.g. "@" or ">" — that the Discord-side prefix command would reject.
 const { PREFIX_RE } = require('../commands/Staff_prefix');
+// The welcome-text grammar lives in Staff_welcome (shared with `welcome
+// message`): the portal must enforce the same rule or a stored text can 400
+// every later save of unrelated guild fields.
+const { WELCOME_TEXT_RE } = require('../commands/Staff_welcome');
 
 /**
  * Admin web portal, served by the bot process itself.
@@ -48,8 +52,9 @@ const { PREFIX_RE } = require('../commands/Staff_prefix');
  *   - Remote text (song titles, feedback, guild names) reaches the DOM only
  *     via JSON + textContent, so it cannot inject markup.
  *
- * Enabled only when WEB_USER and (WEB_PASS or WEB_PASS_HASH or WEB_USERS) are
- * present. A bind failure costs a log line, never the bot.
+ * Enabled when WEB_USERS names at least one account, or when WEB_USER and
+ * (WEB_PASS or WEB_PASS_HASH) are present. A bind failure costs a log line,
+ * never the bot.
  */
 
 const DEFAULT_BIND = '0.0.0.0'; // all interfaces: reachable on the local network
@@ -79,6 +84,10 @@ const SETTINGS_SCHEMA = [
     {
         path: 'prefix', label: 'Default command prefix', type: 'string',
         maxLen: 5, hint: 'Used unless a server sets its own with the prefix command.',
+        // The same grammar `prefix set` enforces (Staff_prefix.js): without
+        // this the global field could store '@'/'>'/interior spaces and the
+        // bot would parse blockquotes and mention-styled text as commands.
+        re: PREFIX_RE, reMsg: 'prefix is 1-5 visible characters without spaces or @ < >',
     },
     {
         path: 'cooldowns.default', label: 'Default cooldown (seconds)', type: 'int',
@@ -155,8 +164,12 @@ function readBody(req, limit) {
         req.on('data', chunk => {
             size += chunk.length;
             if (size > limit) {
-                reject(Object.assign(new Error('body too large'), { statusCode: 413 }));
-                req.destroy();
+                // Both carriers: routes read err.code, the backup route reads
+                // err.statusCode. No req.destroy() — the response has to reach
+                // the client first (a 413 that never arrives reads as a hung
+                // request); the unread remainder is dropped once the response
+                // flushes, and chunks stop growing here so memory stays capped.
+                reject(Object.assign(new Error('body too large'), { statusCode: 413, code: 413 }));
                 return;
             }
             chunks.push(chunk);
@@ -325,7 +338,13 @@ function fmtUptime(total) {
     var d = Math.floor(total / 86400), h = Math.floor((total % 86400) / 3600), m = Math.floor((total % 3600) / 60), s = total % 60;
     return (d ? d + 'd ' : '') + (d || h ? h + 'h ' : '') + m + 'm ' + s + 's';
 }
-function fmtDate(ms) { return new Date(ms).toLocaleString(); }
+function fmtDate(ms) {
+    // null/NaN must not become the epoch: new Date(null) is 1970, and an
+    // out-of-range stamp renders "Invalid Date". Both read as 'n/a'.
+    if (ms === null || ms === undefined || ms === '' || !Number.isFinite(Number(ms))) return 'n/a';
+    var d = new Date(Number(ms));
+    return Number.isFinite(d.getTime()) ? d.toLocaleString() : 'n/a';
+}
 function dl(node, rows) {
     clear(node);
     rows.forEach(function (row) { node.appendChild(el('dt', row[0])); node.appendChild(el('dd', row[1] === null || row[1] === undefined ? 'n/a' : String(row[1]))); });
@@ -459,7 +478,13 @@ async function loadServers() {
         card.appendChild(el('div', g.memberCount + ' members · ' + g.channelCount + ' channels', 'muted'));
         card.appendChild(el('button', 'Manage', 'act'));
         card.querySelector('button').addEventListener('click', function () {
-            current.guildId = g.id; loadServers();
+            current.guildId = g.id; loadServers().catch(toastError);
+        });
+        // The card wears cursor:pointer: make the whole card the click
+        // target, minus clicks that already landed on the button.
+        card.addEventListener('click', function (e) {
+            if (e.target.closest('button')) return;
+            current.guildId = g.id; loadServers().catch(toastError);
         });
         grid.appendChild(card);
     });
@@ -624,6 +649,12 @@ async function loadServers() {
         volIn.setAttribute('aria-label', 'volume 0 to 150');
         var volBtn = el('button', 'set volume', 'act sec');
         once(volBtn, function () {
+            // Number('') is 0: an emptied or mistyped box must not post a
+            // silent mute (the settings ints got this guard; volume didn't).
+            if (volIn.value.trim() === '' || !Number.isFinite(Number(volIn.value))) {
+                toast('volume must be a number 0-150', true);
+                return;
+            }
             return post('/api/music', { guildId: sel.id, op: 'volume', value: Number(volIn.value) }).then(loadServers);
         });
         mc.appendChild(volIn); mc.appendChild(volBtn);
@@ -725,30 +756,41 @@ async function loadSettings(force) {
             lab.appendChild(input); lab.appendChild(el('span', item.label));
             row.appendChild(lab);
         } else {
-            row.appendChild(el('label', item.label));
             input = el('input');
+            var lab2 = el('label', item.label);
+            input.id = 'set-' + item.path.replace(/[^a-z0-9]+/gi, '-');
+            lab2.htmlFor = input.id;
             if (item.type === 'int') { input.type = 'number'; input.min = String(item.min); input.max = String(item.max); }
+            if (item.maxLen) input.maxLength = item.maxLen;
             input.value = item.value === null || item.value === undefined ? '' : String(item.value);
+            row.appendChild(lab2);
             row.appendChild(input);
         }
         if (item.overridden) row.appendChild(el('span', 'overridden', 'badge on'));
         if (item.hint) row.appendChild(el('span', item.hint, 'muted'));
+        var saveTimer = null;
         input.addEventListener('change', function () {
-            var value;
-            if (item.type === 'bool') value = input.checked;
-            else if (item.type === 'int') {
-                // An emptied number box means "revert to config.json" (null),
-                // not 0 — Number('') === 0 silently turned cooldowns off.
-                value = input.value === '' ? null : Number(input.value);
-            } else value = input.value;
-            // .then(loadSettings) would pass the response object as the force
-            // argument, truthy-bypassing the settingsBusy() guard that exists
-            // to protect typing in a sibling field — wrap it instead.
-            post('/api/settings', { path: item.path, value: value }).then(() => loadSettings()).catch(function (e) {
-                input.blur(); // drop focus so the re-sync rebuild can run
-                loadSettings().catch(toastError);
-                toastError(e);
-            });
+            // Spinner drags fire a change event per click: debounce so one
+            // tuning session is one save, one audit line, one toast — not ~27.
+            if (saveTimer) clearTimeout(saveTimer);
+            saveTimer = setTimeout(function () {
+                saveTimer = null;
+                var value;
+                if (item.type === 'bool') value = input.checked;
+                else if (item.type === 'int') {
+                    // An emptied number box means "revert to config.json" (null),
+                    // not 0 — Number('') === 0 silently turned cooldowns off.
+                    value = input.value === '' ? null : Number(input.value);
+                } else value = input.value;
+                // .then(loadSettings) would pass the response object as the force
+                // argument, truthy-bypassing the settingsBusy() guard that exists
+                // to protect typing in a sibling field — wrap it instead.
+                post('/api/settings', { path: item.path, value: value }).then(() => loadSettings()).catch(function (e) {
+                    input.blur(); // drop focus so the re-sync rebuild can run
+                    loadSettings().catch(toastError);
+                    toastError(e);
+                });
+            }, 400);
         });
         form.appendChild(row);
     });
@@ -778,26 +820,31 @@ async function loadSettings(force) {
     form.appendChild(el('h3', 'Config backup'));
     var expBtn = el('button', 'Export settings JSON', 'act');
     expBtn.addEventListener('click', async function () {
-        var data2 = await get('/api/backup');
-        var blob = new Blob([JSON.stringify(data2, null, 2)], { type: 'application/json' });
-        var a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = 'mockbot-backup-' + new Date().toISOString().slice(0, 10) + '.json';
-        a.click();
-        URL.revokeObjectURL(a.href);
+        try {
+            var data2 = await get('/api/backup');
+            var blob = new Blob([JSON.stringify(data2, null, 2)], { type: 'application/json' });
+            var a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = 'mockbot-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+            a.click();
+            URL.revokeObjectURL(a.href);
+        } catch (e) { toastError(e); }
     });
     form.appendChild(expBtn);
     var fileIn = el('input'); fileIn.type = 'file'; fileIn.accept = '.json,application/json';
     fileIn.style.display = 'none';
     fileIn.addEventListener('change', async function () {
-        var f = fileIn.files && fileIn.files[0];
-        if (!f) return;
-        if (!confirm('Restore replaces the current per-server settings, playlists, overrides and watch list. Continue?')) return;
         try {
+            var f = fileIn.files && fileIn.files[0];
+            if (!f) return;
+            if (!confirm('Restore replaces the current per-server settings, playlists, overrides and watch list. Continue?')) return;
             var parsed = JSON.parse(await f.text());
             var r = await post('/api/backup', parsed);
             toast('restored: ' + ((r.restored || []).join(', ') || 'nothing'));
         } catch (e) { toast(e.message); }
+        // Reset so picking the SAME file twice still fires change (the DOM
+        // only fires it when the input's value changes).
+        finally { fileIn.value = ''; }
     });
     var impBtn = el('button', 'Import backup…', 'act sec');
     impBtn.addEventListener('click', function () { fileIn.click(); });
@@ -850,10 +897,12 @@ async function loadLogs() {
 }
 
 document.addEventListener('DOMContentLoaded', function () {
-    $('refreshFb').addEventListener('click', loadFeedback);
-    $('refreshAudit').addEventListener('click', loadAudit);
-    $('refreshLogs').addEventListener('click', loadLogs);
-    $('logErrorsOnly').addEventListener('change', loadLogs);
+    // A failed refresh must surface (toastError), not vanish as an unhandled
+    // rejection the operator never sees.
+    $('refreshFb').addEventListener('click', function () { loadFeedback().catch(toastError); });
+    $('refreshAudit').addEventListener('click', function () { loadAudit().catch(toastError); });
+    $('refreshLogs').addEventListener('click', function () { loadLogs().catch(toastError); });
+    $('logErrorsOnly').addEventListener('change', function () { loadLogs().catch(toastError); });
     // Tabs are a real tablist: arrow keys move between them.
     document.querySelector('nav').addEventListener('keydown', function (e) {
         if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
@@ -883,7 +932,7 @@ document.addEventListener('DOMContentLoaded', function () {
             if (pollsFailed) { pollsFailed = 0; $('liveBanner').style.display = 'none'; }
         };
         if (current.tab === 'overview') loadOverview().then(ok, failing);
-        if (current.tab === 'servers') loadServers().then(ok, function () {});
+        if (current.tab === 'servers') loadServers().then(ok, failing);
     }, STATUS_REFRESH_MS);
 });
 `;
@@ -915,7 +964,7 @@ function dashboardPage(csrf) {
 </nav>
 <main>
 <div id="liveBanner" class="banner" role="alert" style="display:none"></div>
-<div id="tab-overview">
+<div id="tab-overview" role="tabpanel" aria-labelledby="nav-overview">
 <p id="ownerWarn" class="banner" style="display:none"></p>
 <section><h2>Status</h2><dl id="status"><dt>…</dt><dd class="muted">loading</dd></dl></section>
 <section><h2>Music</h2><ul id="music"><li class="muted">loading</li></ul></section>
@@ -924,7 +973,7 @@ function dashboardPage(csrf) {
 <section><h2>Most skipped</h2><ol id="mostSkipped"><li class="muted">loading</li></ol></section>
 <section><h2>Most used commands (all servers)</h2><ol id="topOverall"><li class="muted">loading</li></ol></section>
 </div>
-<div id="tab-servers" style="display:none">
+<div id="tab-servers" role="tabpanel" aria-labelledby="nav-servers" style="display:none">
 <section><h2>Servers</h2><div id="guildGrid" class="grid"><span class="muted">loading</span></div></section>
 <section><h2>Server</h2><dl id="guildDetail"><dt>…</dt><dd class="muted">pick a server</dd></dl>
 <div id="guildSettingsForm"></div>
@@ -933,29 +982,29 @@ function dashboardPage(csrf) {
 <h3>Most used here</h3><ol id="guildUsage"><li class="muted">loading</li></ol>
 <h3>Playback</h3><ul id="guildMusic"><li class="muted">loading</li></ul></section>
 </div>
-<div id="tab-commands" style="display:none">
+<div id="tab-commands" role="tabpanel" aria-labelledby="nav-commands" style="display:none">
 <section><h2>Command toggles (all servers)</h2>
-<p class="muted">Unchecking hides the command from the picker, the prefix parser and help everywhere except for the bot owner. Per-server overrides live on the Servers tab.</p>
+<p class="muted">Unchecking hides the command from the prefix parser and help everywhere except for the bot owner, and from the global slash picker. Per-server overrides (Servers tab) change prefix/help only — Discord's picker is registered from the global set.</p>
 <p class="row"><input id="cmdSearch" type="search" placeholder="Filter commands…" aria-label="Filter commands by name"></p>
 <table><thead><tr><th>Command</th><th>Description</th><th>Access</th><th>Uses</th><th>Enabled</th></tr></thead><tbody id="cmdRows"><tr><td colspan="5" class="muted">loading</td></tr></tbody></table></section>
 </div>
-<div id="tab-settings" style="display:none">
+<div id="tab-settings" role="tabpanel" aria-labelledby="nav-settings" style="display:none">
 <section><h2>Global parameters</h2><ul id="securityNote" class="muted"></ul><div id="settingsForm"></div></section>
 <section><h2>Active overrides (runtime-config.json)</h2><ul id="overrides"><li class="muted">loading</li></ul></section>
 </div>
-<div id="tab-feedback" style="display:none">
+<div id="tab-feedback" role="tabpanel" aria-labelledby="nav-feedback" style="display:none">
 <section>
 <h2>Feedback <button id="refreshFb" type="button" class="act sec" style="float:right">refresh</button></h2>
 <ol id="feedback" reversed><li class="muted">loading</li></ol>
 </section>
 </div>
-<div id="tab-audit" style="display:none">
+<div id="tab-audit" role="tabpanel" aria-labelledby="nav-audit" style="display:none">
 <section>
 <h2>Audit log <button id="refreshAudit" type="button" class="act sec" style="float:right">refresh</button></h2>
 <ol id="audit"><li class="muted">loading</li></ol>
 </section>
 </div>
-<div id="tab-logs" style="display:none">
+<div id="tab-logs" role="tabpanel" aria-labelledby="nav-logs" style="display:none">
 <section>
 <h2>Bot log
 <span style="float:right">
@@ -1183,7 +1232,7 @@ async function startPortal(options = {}) {
     // 192.168.12.34 (raw string prefixes silently over-admitted).
     const allowlist = String(env.WEB_ALLOWLIST ?? '')
         .split(',')
-        .map(s => s.trim())
+        .map(s => s.trim().replace(/[.:]+$/, '')) // the header's own example uses trailing dots
         .filter(Boolean);
     const allowlisted = addr => allowlist.some(prefix => {
         const ip = String(addr ?? '');
@@ -1335,6 +1384,9 @@ async function startPortal(options = {}) {
         if (s.length > (item.maxLen ?? 32)) throw new Error(`${item.path} too long (max ${item.maxLen ?? 32})`);
         // `<` opens Discord mention syntax, control chars break the log file.
         if (/[\r\n<]/.test(s)) throw new Error(`${item.path} contains forbidden characters`);
+        // Schema items may carry a shared grammar (PREFIX_RE for the prefix):
+        // the backup-restore path runs the same check, so both surfaces agree.
+        if (item.re && !item.re.test(s)) throw new Error(item.reMsg ?? `${item.path} has an invalid format`);
         return s;
     }
 
@@ -1354,6 +1406,84 @@ async function startPortal(options = {}) {
             if (entry.channelId && !/^\d{5,25}$/.test(String(entry.channelId))) throw new Error('channelId must be a snowflake');
         }
         return value;
+    }
+
+    /**
+     * Strict boolean coercion for toggle/patch fields: Boolean('off') is
+     * true, so the UI's own 'off'/'false' strings must not flip a toggle the
+     * opposite way. Accepts real booleans, null (revert/inherit) and the
+     * on/off/1/0/yes/no strings config.js's parseValue accepts; anything
+     * else throws (the caller maps it to a 400).
+     */
+    function coerceBoolish(raw) {
+        if (raw === true || raw === false) return raw;
+        if (raw === null || raw === undefined) return null;
+        const s = String(raw).toLowerCase();
+        if (['true', 'on', '1', 'yes'].includes(s)) return true;
+        if (['false', 'off', '0', 'no'].includes(s)) return false;
+        throw new Error('needs true/false');
+    }
+
+    /**
+     * Backup-restore VALUE validation (the shape checks run first, in the
+     * handler): the live endpoints coerce every value, and a restored bundle
+     * must pass the same grammar or the running bot gets config nothing could
+     * have set — {"cooldowns.default":"abc"} → NaN → every cooldown off
+     * bot-wide (bot.js Number() ?? 0), {"prefix":""} → the prefix gate gone,
+     * a 4000-char welcomeMessage → sends rejected and swallowed. Returns the
+     * first problem, or null when the bundle is clean.
+     */
+    function checkRestoredValues(stores) {
+        const SNOWFLAKE = /^\d{5,25}$/;
+        for (const [name, value] of Object.entries(stores)) {
+            if (value === null) continue; // null = "not included": the safe empty shape
+            if (name === 'runtime-config.json') {
+                for (const [key, v] of Object.entries(value)) {
+                    if (v === null || v === undefined) continue; // set() deletes these; never a real override
+                    if (key === ROLES_PATH) {
+                        try { coerceRoles(v); } catch (err) { return `runtime-config.json: ${ROLES_PATH}: ${err.message}`; }
+                        continue;
+                    }
+                    const item = SETTINGS_SCHEMA.find(s => s.path === key);
+                    if (!item) continue; // unknown well-formed dot-path: nothing reads it
+                    try { coerceSetting(item, v); } catch (err) { return `runtime-config.json: ${key}: ${err.message}`; }
+                }
+            } else if (name === 'guilds.json') {
+                for (const [gid, s] of Object.entries(value.guilds ?? {})) {
+                    if (!s || typeof s !== 'object' || Array.isArray(s)) return `guilds.json: guild ${gid} must be an object`;
+                    const bad = key => `guilds.json: guild ${gid} ${key}`;
+                    if (s.prefix !== null && s.prefix !== undefined
+                        && (typeof s.prefix !== 'string' || !PREFIX_RE.test(s.prefix))) {
+                        return `${bad('prefix')} must be 1-5 visible characters without spaces or @ < >`;
+                    }
+                    for (const k of ['modlogChannelId', 'welcomeChannelId', 'musicChannelId', 'djRoleId']) {
+                        if (s[k] !== null && s[k] !== undefined && !SNOWFLAKE.test(String(s[k]))) return `${bad(k)} must be an id`;
+                    }
+                    if (s.welcomeMessage !== null && s.welcomeMessage !== undefined) {
+                        if (typeof s.welcomeMessage !== 'string' || s.welcomeMessage.length > 400) return `${bad('welcomeMessage')} must be at most 400 characters`;
+                        if (WELCOME_TEXT_RE.test(s.welcomeMessage)) return `${bad('welcomeMessage')} must be plain (no <, @, or links)`;
+                    }
+                    if (s.autoRoleIds !== null && s.autoRoleIds !== undefined
+                        && (!Array.isArray(s.autoRoleIds) || s.autoRoleIds.length > 5
+                            || !s.autoRoleIds.every(id => SNOWFLAKE.test(String(id))))) {
+                        return `${bad('autoRoleIds')} must be up to 5 role ids`;
+                    }
+                    for (const k of ['twentyFourSeven', 'sponsorBlock', 'autoplay', 'voteSkip']) {
+                        if (s[k] !== null && s[k] !== undefined && typeof s[k] !== 'boolean') return `${bad(k)} must be true/false`;
+                    }
+                }
+            } else if (name === 'watch.json') {
+                if (value.watchers !== undefined && !Array.isArray(value.watchers)) return 'watch.json: watchers must be an array';
+                if (value.online !== undefined && (!value.online || typeof value.online !== 'object' || Array.isArray(value.online))) return 'watch.json: online must be an object';
+            } else if (name === 'command-toggles.json') {
+                if (value.disabled !== undefined && !Array.isArray(value.disabled)) return 'command-toggles.json: disabled must be an array';
+                if (value.guilds !== undefined && (!value.guilds || typeof value.guilds !== 'object' || Array.isArray(value.guilds))) return 'command-toggles.json: guilds must be an object';
+            } else if (name === 'usage.json') {
+                if (value.all !== undefined && (!value.all || typeof value.all !== 'object' || Array.isArray(value.all))) return 'usage.json: all must be an object';
+                if (value.guilds !== undefined && (!value.guilds || typeof value.guilds !== 'object' || Array.isArray(value.guilds))) return 'usage.json: guilds must be an object';
+            }
+        }
+        return null;
     }
 
     function commandList(guildId) {
@@ -1544,7 +1674,14 @@ async function startPortal(options = {}) {
             const contentType = String(req.headers['content-type'] ?? '').toLowerCase();
             if (!contentType.startsWith('application/json')) throw Object.assign(new Error('expected a json post'), { code: 400 });
             const body = await readBody(req, MAX_BODY_BYTES);
-            try { return JSON.parse(body || '{}'); } catch { throw Object.assign(new Error('invalid json'), { code: 400 }); }
+            let parsed;
+            try { parsed = JSON.parse(body || '{}'); } catch { throw Object.assign(new Error('invalid json'), { code: 400 }); }
+            // `null` is valid JSON, but every route dereferences body.*: a
+            // null/primitive/array body must 400 here, not 500 in the handler.
+            if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                throw Object.assign(new Error('body must be a json object'), { code: 400 });
+            }
+            return parsed;
         }
 
         try {
@@ -1580,16 +1717,19 @@ async function startPortal(options = {}) {
             if (method === 'GET' && pathname === '/api/logs') {
                 const errorsOnly = /^(1|true|yes)$/i.test(url.searchParams.get('errors') ?? '');
                 let lines = [];
+                const tailMeta = {};
                 try {
                     // over-fetch so filtering leaves enough error lines
-                    lines = await logSink.tail(errorsOnly ? LOGS_LIMIT * 5 : LOGS_LIMIT);
+                    lines = await logSink.tail(errorsOnly ? LOGS_LIMIT * 5 : LOGS_LIMIT, tailMeta);
                 } catch (err) {
                     log.warn('[web] log read failed:', err?.message ?? err);
                 }
                 if (errorsOnly) {
                     lines = lines.filter(l => /^\S+\s(WARN|ERROR|FATAL)\s/.test(l)).slice(-LOGS_LIMIT);
                 }
-                return json(res, 200, { lines, file: logSink.FILE });
+                // The Logs tab prints "(older lines omitted)" from this flag —
+                // it was dead text the server never sent.
+                return json(res, 200, { lines, file: logSink.FILE, truncated: Boolean(tailMeta.truncated) });
             }
 
             // Plain-text newest-first tail of the log, for download.
@@ -1675,6 +1815,14 @@ async function startPortal(options = {}) {
                 try { body = await readJson(); } catch (err) { return fail(res, err.code ?? 400, String(err.message ?? err)); }
                 const path = String(body.path ?? '');
                 if (path === ROLES_PATH) {
+                    // Revert (null) deletes the override — it must not go
+                    // through coerceRoles, which only takes arrays, or the
+                    // revert button always 400'd.
+                    if (body.value === null || body.value === undefined) {
+                        runtimeConfig.set(ROLES_PATH, null);
+                        await audit(session, 'settings', `revert ${ROLES_PATH}`);
+                        return json(res, 200, { ok: true, message: 'reverted to config.json' });
+                    }
                     let roles;
                     try { roles = coerceRoles(body.value); } catch (err) { return fail(res, 400, err.message); }
                     runtimeConfig.set(ROLES_PATH, roles);
@@ -1682,7 +1830,17 @@ async function startPortal(options = {}) {
                     return json(res, 200, { ok: true, message: 'reaction roles saved' });
                 }
                 const item = SETTINGS_SCHEMA.find(s => s.path === path);
-                if (!item) return fail(res, 400, `unknown or non-editable setting: ${path}`);
+                if (!item) {
+                    // Revert only deletes an override, so a hand-edited or
+                    // restored path outside the schema may still be reverted;
+                    // WRITES keep requiring a schema entry.
+                    if (body.value !== null && body.value !== undefined) {
+                        return fail(res, 400, `unknown or non-editable setting: ${path}`);
+                    }
+                    try { runtimeConfig.set(path, null); } catch (err) { return fail(res, 400, err.message); }
+                    await audit(session, 'settings', `revert ${path}`);
+                    return json(res, 200, { ok: true, message: 'reverted to config.json' });
+                }
                 let value;
                 try { value = coerceSetting(item, body.value); } catch (err) { return fail(res, 400, err.message); }
                 runtimeConfig.set(path, value);
@@ -1696,6 +1854,9 @@ async function startPortal(options = {}) {
                 const gid = knownGuild(body.guildId);
                 if (!gid) return fail(res, 400, 'unknown guild id');
                 const patchIn = body.patch ?? {};
+                if (typeof patchIn !== 'object' || patchIn === null || Array.isArray(patchIn)) {
+                    return fail(res, 400, 'patch must be an object');
+                }
                 const allowed = [
                     'prefix', 'twentyFourSeven', 'autoplay', 'voteSkip', 'modlogChannelId',
                     'welcomeChannelId', 'welcomeMessage', 'autoRoleIds',
@@ -1723,7 +1884,14 @@ async function startPortal(options = {}) {
                     } else if (key === 'welcomeMessage') {
                         v = v === null || v === '' ? null : String(v);
                         if (v && v.length > 400) { notes.push('welcome text kept first 400 characters'); v = v.slice(0, 400); }
-                        if (v && /[\r<@]|https?:/i.test(v)) {
+                        // A value stored before this rule existed (or set via
+                        // `welcome message`, which used to allow anything) may
+                        // carry @ or a link: re-saving it UNCHANGED must not
+                        // 400 the whole patch — the client always re-sends the
+                        // pre-filled field. Only a NEW value has to satisfy
+                        // the plain-text grammar (shared with Staff_welcome).
+                        const stored = guildSettings.get(gid).welcomeMessage ?? null;
+                        if (v && v !== stored && WELCOME_TEXT_RE.test(v)) {
                             return fail(res, 400, 'welcome text must be plain (no <, @, or links; {member} {guild} {count} {prefix} allowed)');
                         }
                     } else if (key === 'autoRoleIds') {
@@ -1736,8 +1904,10 @@ async function startPortal(options = {}) {
                             else if (!ids.every(s => /^\d{5,25}$/.test(s))) return fail(res, 400, 'autoRoleIds must be role ids');
                             else v = ids;
                         }
-                    } else if (key === 'sponsorBlock') {
-                        v = v === null ? null : Boolean(v);
+                    } else if (key === 'sponsorBlock' || key === 'twentyFourSeven' || key === 'autoplay' || key === 'voteSkip') {
+                        // Strict: Boolean('off') is true, so the UI's own
+                        // 'off' value must not store the opposite.
+                        try { v = coerceBoolish(v); } catch (err) { return fail(res, 400, `${key} ${err.message}`); }
                     } else {
                         v = v === null ? null : Boolean(v);
                     }
@@ -1771,7 +1941,8 @@ async function startPortal(options = {}) {
                     gid = knownGuild(body.guildId);
                     if (!gid) return fail(res, 400, 'unknown guild id');
                 }
-                const on = body.on === null || body.on === undefined ? null : Boolean(body.on);
+                let on;
+                try { on = coerceBoolish(body.on); } catch (err) { return fail(res, 400, `on ${err.message}`); }
                 if (gid === null) {
                     // Globally there is no "inherit" — the toggle IS the
                     // source of truth. An explicit null was a foot-gun that
@@ -1802,9 +1973,17 @@ async function startPortal(options = {}) {
                     resume: () => distube.resume(queue),
                     stop: () => distube.stop(queue),
                     volume: () => {
-                        const v = Number(body.value);
-                        // Same 0-150 range as commands/volume.js.
-                        if (!Number.isInteger(v) || v < 0 || v > 150) throw new Error('volume must be 0-150');
+                        // Number() coercion let [50]/true/[] through and
+                        // Number('') is 0 (a silent mute); only real numbers
+                        // (or numeric strings) count. Same 0-150 range as
+                        // commands/volume.js.
+                        const raw = body.value;
+                        const v = typeof raw === 'number' ? raw
+                            : typeof raw === 'string' && raw.trim() !== '' ? Number(raw)
+                                : NaN;
+                        if (!Number.isInteger(v) || v < 0 || v > 150) {
+                            throw Object.assign(new Error('volume must be a whole number 0-150'), { code: 400 });
+                        }
                         return distube.setVolume(queue, v);
                     },
                 };
@@ -1812,7 +1991,10 @@ async function startPortal(options = {}) {
                 try {
                     await map[op]();
                 } catch (err) {
-                    return fail(res, 502, `distube refused: ${String(err?.message ?? err).slice(0, 200)}`);
+                    // Validation errors carry err.code (400); distube failures
+                    // stay 502 — a bad volume must not read as "distube refused".
+                    const msg = String(err?.message ?? err).slice(0, 200);
+                    return fail(res, err.code ?? 502, err.code ? msg : `distube refused: ${msg}`);
                 }
                 await audit(session, 'music', `${op} guild ${gid}${op === 'volume' ? ` -> ${body.value}` : ''}`);
                 const done = { skip: '⏭️ skipped', pause: '⏸️ paused', resume: '▶️ resumed', stop: '⏹️ stopped', volume: `🔊 volume → ${body.value}` };
@@ -1827,6 +2009,10 @@ async function startPortal(options = {}) {
                     'playlists.json': playlistsStore.FILE,
                     'runtime-config.json': runtimeConfig.FILE,
                     'watch.json': liveWatch.FILE,
+                    // The reset confirm promises command overrides and usage
+                    // stats are recoverable — they belong in the backup too.
+                    'command-toggles.json': commandToggles.FILE,
+                    'usage.json': usage.FILE,
                 };
                 const stores = {};
                 for (const [name, file] of Object.entries(files)) {
@@ -1841,8 +2027,11 @@ async function startPortal(options = {}) {
                 try {
                     const raw = await readBody(req, 4 * 1024 * 1024); // a full playlist library is big
                     body = JSON.parse(raw || '{}');
+                    if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+                        throw Object.assign(new Error('body must be a json object'), { code: 400 });
+                    }
                 } catch (err) {
-                    return fail(res, err.statusCode ?? 400, err.message ?? 'bad request');
+                    return fail(res, err.code ?? err.statusCode ?? 400, err.message ?? 'bad request');
                 }
                 const stores = body.stores;
                 if (!stores || typeof stores !== 'object' || Array.isArray(stores)) return fail(res, 400, 'body.stores must be an object');
@@ -1851,11 +2040,17 @@ async function startPortal(options = {}) {
                     'playlists.json': playlistsStore.FILE,
                     'runtime-config.json': runtimeConfig.FILE,
                     'watch.json': liveWatch.FILE,
+                    'command-toggles.json': commandToggles.FILE,
+                    'usage.json': usage.FILE,
                 };
                 // Validate the shape BEFORE touching disk: a bad bundle must
                 // not leave half the stores replaced.
                 for (const [name, value] of Object.entries(stores)) {
-                    if (!(name in allowed)) continue; // unknown keys are ignored, not written
+                    // hasOwn, not `in`: 'toString'/'__proto__'/'constructor'
+                    // sit on the prototype chain, and `in` would let them
+                    // through to the write loop, where path.dirname(<fn>)
+                    // throws mid-restore — half the stores already replaced.
+                    if (!Object.hasOwn(allowed, name)) continue; // unknown keys are ignored, not written
                     if (value !== null && (typeof value !== 'object' || Array.isArray(value))) {
                         return fail(res, 400, `${name} must be an object or null`);
                     }
@@ -1867,8 +2062,15 @@ async function startPortal(options = {}) {
                         return fail(res, 400, 'guilds.json must carry a "guilds" object');
                     }
                 }
+                // Values too: the live endpoints coerce every field, and a
+                // bundle of well-shaped but impossible values (NaN cooldown,
+                // empty prefix, 4000-char welcome) must be refused before any
+                // write — the shape loop above only checks containers.
+                const valueError = checkRestoredValues(stores);
+                if (valueError) return fail(res, 400, valueError);
                 const restored = [];
                 for (const [name, value] of Object.entries(stores)) {
+                    if (!Object.hasOwn(allowed, name)) continue;
                     const file = allowed[name];
                     // A store exported as null (missing/corrupt then) must
                     // still roll back: write an empty document of the right
@@ -1879,6 +2081,8 @@ async function startPortal(options = {}) {
                         ? (name === 'guilds.json' ? { guilds: {} }
                             : name === 'playlists.json' ? { playlists: {} }
                             : name === 'watch.json' ? { watchers: [], online: {} }
+                            : name === 'command-toggles.json' ? { disabled: [], guilds: {} }
+                            : name === 'usage.json' ? { all: {}, guilds: {} }
                             : {})
                         : value;
                     if (name === 'runtime-config.json') {
@@ -1904,7 +2108,7 @@ async function startPortal(options = {}) {
                 // use — load() alone returns the stale cache, and the next
                 // write would clobber the restored file).
                 const reloadNotes = [];
-                for (const [mod, label] of [[guildSettings, 'guildSettings'], [playlistsStore, 'playlistsStore'], [liveWatch, 'liveWatch']]) {
+                for (const [mod, label] of [[guildSettings, 'guildSettings'], [playlistsStore, 'playlistsStore'], [liveWatch, 'liveWatch'], [commandToggles, 'commandToggles'], [usage, 'usage']]) {
                     try { mod.reload?.(); } catch (err) { reloadNotes.push(`${label}: ${err.message}`); }
                 }
                 try { runtimeConfig.loadOverrides(); runtimeConfig.apply(); } catch (err) { reloadNotes.push(`runtimeConfig: ${err.message}`); }

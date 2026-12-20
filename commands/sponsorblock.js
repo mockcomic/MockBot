@@ -41,7 +41,7 @@ module.exports = {
         return ctx.reply(
             `ℹ️ SponsorBlock here: **${effective ? 'on' : 'off'}**` +
             (current === null
-                ? ` (following the global default — \`${ctx.config.prefix}sponsorblock ${globalDefault ? 'off' : 'on'}\` overrides it).`
+                ? ` (following the global default — \`${ctx.prefix}sponsorblock ${globalDefault ? 'off' : 'on'}\` overrides it).`
                 : ' (server override — `sponsorblock status` shows this line, the global default is ' +
                   `${globalDefault ? 'on' : 'off'}).`),
             { ephemeral: true },

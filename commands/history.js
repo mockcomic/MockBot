@@ -1,6 +1,6 @@
 const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
 const history = require('../lib/playHistory');
-const { COLOR } = require('../lib/musicFormat');
+const { COLOR, mdTitle } = require('../lib/musicFormat');
 const { clip } = require('../lib/respond');
 
 /**
@@ -48,8 +48,10 @@ module.exports = {
 
         const recentLines = recent.length
             ? recent.map(entry => {
+                // mdTitle escapes ] ( ) ~ > | so a remote title cannot break
+                // the markdown link — clip only shortens.
                 const title = entry.url
-                    ? `[${clip(entry.name ?? 'Unknown title', 60)}](${entry.url})`
+                    ? `[${mdTitle(entry.name, 60)}](${entry.url})`
                     : clip(entry.name ?? 'Unknown title', 80);
                 return `• ${title}${entry.by ? ` — ${entry.by}` : ''} · ${ago(entry.ts)}`;
             }).join('\n')

@@ -70,7 +70,7 @@ module.exports = {
     async execute(ctx) {
         const { question, opts, durationMs } = parseArgs(ctx);
         if (!question) {
-            return ctx.reply(`Usage: \`${ctx.config.prefix}poll [duration] <question> [ | option | option ]\``, { ephemeral: true });
+            return ctx.reply(`Usage: \`${ctx.prefix}poll [duration] <question> [ | option | option ]\``, { ephemeral: true });
         }
         if (opts.length > MAX_OPTIONS) {
             return ctx.reply(`❌ At most ${MAX_OPTIONS} options (you gave ${opts.length}).`, { ephemeral: true });

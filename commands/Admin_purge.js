@@ -17,7 +17,7 @@ module.exports = {
     async execute(ctx) {
         const amount = Number.parseInt(ctx.args[0], 10);
         if (Number.isNaN(amount) || amount < 1 || amount > 100) {
-            return ctx.reply(`Usage: \`${ctx.config.prefix}purge <1-100>\``);
+            return ctx.reply(`Usage: \`${ctx.prefix}purge <1-100>\``);
         }
 
         try {

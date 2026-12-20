@@ -1,6 +1,7 @@
 const { SlashCommandBuilder } = require('discord.js');
 const { requireQueue, isBlocked } = require('../lib/musicGuards');
 const { disconnect } = require('../lib/music');
+const queueResume = require('../lib/queueResume');
 
 /**
  * Sleep timer: leave the voice channel after N minutes (or when the queue
@@ -22,6 +23,11 @@ function cancel(guildId) {
     if (!t) return false;
     if (t.timer) clearTimeout(t.timer);
     if (t.finishOnce && t.distube) t.distube.off('finish', t.finishOnce);
+    if (t.goneOnce && t.distube) {
+        // The queue-gone pair rides with the finish listener (see below).
+        t.distube.off('deleteQueue', t.goneOnce);
+        t.distube.off('disconnect', t.goneOnce);
+    }
     timers.delete(String(guildId));
     return true;
 }
@@ -32,6 +38,13 @@ function arm(distube, guildId, minutes) {
         timers.delete(String(guildId));
         // Disconnect whatever is still running in this guild, queue or not.
         disconnect(distube, distube.getQueue(guildId), guildId).catch(() => {});
+        // A sleep-timer exit is deliberate: like stop/leave, the queue must
+        // not replay after a restart — and the musicBot 'disconnect'
+        // fallback never runs (queue.stop() detaches the voice listeners
+        // before voices.leave() emits it). The 'queue' path needs no forget
+        // of its own: musicBot's finish handler already dropped the
+        // snapshot when the queue ended.
+        queueResume.forget(guildId);
     }, minutes * 60_000);
     timer.unref?.();
     timers.set(String(guildId), { timer, until: Date.now() + minutes * 60_000 });
@@ -65,7 +78,7 @@ module.exports = {
     async execute(ctx) {
         const guildId = ctx.guild.id;
         const raw = String(ctx.option('duration') ?? ctx.args[0] ?? '').trim().toLowerCase();
-        if (!raw) return ctx.reply(usage(ctx.config.prefix));
+        if (!raw) return ctx.reply(usage(ctx.prefix));
 
         if (raw === 'off' || raw === 'cancel') {
             return ctx.reply(
@@ -80,8 +93,11 @@ module.exports = {
         }
 
         if (raw === 'queue' || raw === 'end') {
-            cancel(guildId);
+            // Check BEFORE cancelling: a running minutes timer must survive
+            // a `sleep queue` on an empty (24/7 parked) queue — otherwise
+            // this silently drops the timer and reports "nothing playing".
             if (!queue) return ctx.reply('Nothing is playing — `sleep <minutes>` sets a timer anyway.');
+            cancel(guildId);
             // A cancellable finish listener (cancel() removes it). Kept in the
             // same map so both timer kinds live in one place. It must be a
             // `on`/self-removing listener, NOT `once`: with `once`, another
@@ -89,18 +105,27 @@ module.exports = {
             // return and this timer silently never fires.
             const finishOnce = q => {
                 if (q.id !== guildId) return;
-                ctx.distube.off('finish', finishOnce);
-                timers.delete(String(guildId));
+                cancel(guildId);
                 disconnect(ctx.distube, q, guildId).catch(() => {});
             };
             ctx.distube.on('finish', finishOnce);
-            timers.set(String(guildId), { timer: null, finishOnce, distube: ctx.distube, until: Infinity });
+            // The queue can also vanish without a finish event — stop,
+            // leave and disconnect all end in Queue#remove(), which emits
+            // 'deleteQueue' (a destroyed connection also emits
+            // 'disconnect'). Without this pair the finish listener and the
+            // map entry leak per cycle (distube warns past 10 listeners).
+            const goneOnce = () => {
+                if (timers.get(guildId)?.finishOnce === finishOnce) cancel(guildId);
+            };
+            ctx.distube.on('deleteQueue', goneOnce);
+            ctx.distube.on('disconnect', goneOnce);
+            timers.set(String(guildId), { timer: null, finishOnce, goneOnce, distube: ctx.distube, until: Infinity });
             return ctx.reply('😴 I will leave when this queue ends.');
         }
 
         const minutes = Number.parseInt(raw, 10);
         if (!Number.isInteger(minutes) || minutes < 1 || minutes > MINUTES) {
-            return ctx.reply(`❌ ${usage(ctx.config.prefix)}`);
+            return ctx.reply(`❌ ${usage(ctx.prefix)}`);
         }
         arm(ctx.distube, guildId, minutes);
         return ctx.reply(`😴 Sleeping in ${minutes} minute${minutes === 1 ? '' : 's'} — I will leave the voice channel then.`);

@@ -20,8 +20,11 @@ module.exports = {
     async execute(ctx) {
         // The slash option is capped at 500 by setMaxLength; the prefix path
         // had no cap at all, so one long message could bloat the store.
-        const content = clip(ctx.args.join(' ').trim(), 500);
-        if (!content) return ctx.reply(`Usage: \`${ctx.config.prefix}feedback <your feedback>\``);
+        // The store is line-based (Admin_feedbackList and the portal count
+        // entries by splitting on \n) and a slash string option can carry
+        // newlines — flatten every whitespace run so one entry is one record.
+        const content = clip(ctx.args.join(' ').replace(/\s+/g, ' ').trim(), 500);
+        if (!content) return ctx.reply(`Usage: \`${ctx.prefix}feedback <your feedback>\``);
 
         // The guild name tells the owner where the note came from; the tag is
         // the author's own text, so it is not a spoofing risk.

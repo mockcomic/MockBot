@@ -2,6 +2,7 @@ const { SlashCommandBuilder } = require('discord.js');
 const { requireQueue, isBlocked, explainError, isOwner } = require('../lib/musicGuards');
 const { humanListenerCount, attemptSkip } = require('../lib/voteSkip');
 const guildSettings = require('../lib/guildSettings');
+const queueResume = require('../lib/queueResume');
 
 /**
  * Skip — instant for the owner, the requester, or the sole listener; a vote
@@ -50,6 +51,11 @@ module.exports = {
 
         try {
             await queue.skip();
+            // skip() is jump(1): the skipped song moves to previousSongs
+            // and the next song becomes current — refresh the restart
+            // snapshot so a crash cannot replay the pre-skip queue
+            // (same discipline as playnext).
+            queueResume.snapshotQueue(queue);
         } catch (err) {
             return ctx.reply(`❌ ${explainError(err)}`);
         }

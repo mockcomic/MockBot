@@ -1,5 +1,6 @@
 const { SlashCommandBuilder } = require('discord.js');
 const { requireQueue, isBlocked, resolveJumpTarget, explainError } = require('../lib/musicGuards');
+const queueResume = require('../lib/queueResume');
 
 module.exports = {
     name: 'jump',
@@ -29,7 +30,7 @@ module.exports = {
 
         const position = Number.parseInt(ctx.args[0], 10);
         if (Number.isNaN(position)) {
-            return ctx.reply(`Usage: \`${ctx.config.prefix}jump <position>\` — use \`${ctx.config.prefix}queue\` to see positions.`);
+            return ctx.reply(`Usage: \`${ctx.prefix}jump <position>\` — use \`${ctx.prefix}queue\` to see positions.`);
         }
 
         const target = resolveJumpTarget(position, queue.songs.length, queue.previousSongs.length);
@@ -37,6 +38,10 @@ module.exports = {
 
         try {
             await queue.jump(target.apiPosition);
+            // jump() splices queue.songs directly — refresh the restart
+            // snapshot so a crash before the next add cannot replay the
+            // pre-jump order (same discipline as playnext/remove).
+            queueResume.snapshotQueue(queue);
         } catch (err) {
             return ctx.reply(`❌ ${explainError(err)}`);
         }

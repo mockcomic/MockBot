@@ -191,6 +191,15 @@ module.exports = {
                 ? 'You can see every command'
                 : 'Ask a server admin for the restricted commands';
 
+        const head = `Prefix: \`${prefix}\` — every command also works as a slash command.`;
+        const tailLines = '🔎 `help <command>` for details & examples · `help music` for the player guide\n\n' +
+            '🔒 = restricted to admins or the bot owner.';
+        const listBody = body || 'No commands available to you.';
+        // Clip the BODY, never the chrome: the guide pointer and the lock
+        // legend sit at the ends, and a long command list used to push them
+        // past the 4090 description cap and off the embed entirely.
+        const budget = Math.max(0, 4090 - head.length - tailLines.length - 4);
+
         const embed = new EmbedBuilder()
             .setColor(COLOR.accent)
             .setTitle(`MockBot v${version} — Commands`)
@@ -198,13 +207,7 @@ module.exports = {
                 // Embed descriptions cap at 4096 chars, not the 2000 of a text
                 // message: with every command listed the body blows past 2000
                 // and the old default clip cut the list in half.
-                clip(
-                    `Prefix: \`${prefix}\` — every command also works as a slash command.\n\n` +
-                    `${body || 'No commands available to you.'}\n\n` +
-                    `🔎 \`help <command>\` for details & examples · \`help music\` for the player guide\n\n` +
-                    `🔒 = restricted to admins or the bot owner.`,
-                    4090,
-                ),
+                `${head}\n\n${clip(listBody, budget)}\n\n${tailLines}`,
             )
             .setFooter({ text: clip(footer, 2048) });
 

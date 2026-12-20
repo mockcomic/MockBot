@@ -1,5 +1,6 @@
 const { SlashCommandBuilder } = require('discord.js');
 const { requireQueue, isBlocked, explainError } = require('../lib/musicGuards');
+const queueResume = require('../lib/queueResume');
 
 module.exports = {
     name: 'shuffle',
@@ -26,6 +27,9 @@ module.exports = {
 
         try {
             await queue.shuffle();
+            // shuffle() reorders queue.songs — keep the restart snapshot in
+            // step (see playnext).
+            queueResume.snapshotQueue(queue);
         } catch (err) {
             return ctx.reply(`❌ ${explainError(err)}`);
         }

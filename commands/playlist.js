@@ -16,7 +16,7 @@ const { clip } = require('../lib/respond');
 
 function usage(ctx) {
     return (
-        `Usage: \`${ctx.config.prefix}playlist save <name> [replace]\` · ` +
+        `Usage: \`${ctx.prefix}playlist save <name> [replace]\` · ` +
         `\`load <name> [shuffle]\` · \`list\` · \`show <name>\` · \`delete <name>\``
     );
 }
@@ -78,7 +78,14 @@ module.exports = {
         if (replaceFlag) rest.pop();
         const shuffleFlag = !ctx.isSlash && String(rest.at(-1) ?? '').toLowerCase() === 'shuffle';
         if (shuffleFlag) rest.pop();
-        const name = String(ctx.option('name') ?? rest.join(' ')).trim();
+        // Slash takes the name from its own option only: bot.js String()s
+        // every option value into the flat args, so an omitted name plus
+        // replace:true would otherwise join the 'true' flag word into the
+        // name (a playlist literally called "true"). Prefix keeps the
+        // joined args — that is its grammar.
+        const name = ctx.isSlash
+            ? String(ctx.option('name') ?? '').trim()
+            : rest.join(' ').trim();
         const shuffle = shuffleFlag || ctx.option('shuffle') === true;
 
         if (!action) return ctx.reply(usage(ctx));
@@ -99,7 +106,7 @@ module.exports = {
             case 'load': {
                 if (!name) return ctx.reply(usage(ctx));
                 const saved = store.get(ctx.guild.id, name);
-                if (!saved) return ctx.reply(`❌ No playlist called \`${name}\` here. Try \`${ctx.config.prefix}playlist list\`.`);
+                if (!saved) return ctx.reply(`❌ No playlist called \`${name}\` here. Try \`${ctx.prefix}playlist list\`.`);
 
                 const voiceChannel = ctx.member?.voice?.channel
                     ?? (await ctx.guild.members.fetch(ctx.user.id).catch(() => null))?.voice?.channel;
@@ -111,6 +118,12 @@ module.exports = {
 
                 const plugin = ctx.distube.plugins.find(p => p instanceof YtDlpPluginPatched);
                 if (!plugin) return ctx.reply('❌ The yt-dlp plugin is not loaded, so saved playlists cannot play.');
+
+                // Loading starts playback: DisTube#play joins (and possibly
+                // moves) voice and resolves the first stream — seconds, over
+                // the 3s interaction budget — so defer first (same as `play`
+                // and `playnext`).
+                if (ctx.isSlash) await ctx.defer();
 
                 const options = {
                     member: ctx.member,

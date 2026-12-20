@@ -18,9 +18,13 @@ const { clip } = require('../lib/respond');
  */
 
 function parseInput(raw) {
-    const text = String(raw ?? '').trim().toLowerCase();
+    const text = String(raw ?? '').trim();
     if (!text) return null;
-    const tw = text.match(/(?:^|\/)twitch\.tv\/([a-z0-9_]{2,25})$/);
+    // Twitch logins are case-insensitive and stored lowercase. YouTube UC
+    // ids are case-SENSITIVE on the Data API — the poller's live-map is
+    // keyed by the API's canonical id — so a UC… id keeps the case it was
+    // typed in (lowercasing it made every live check miss forever).
+    const tw = text.toLowerCase().match(/(?:^|\/)twitch\.tv\/([a-z0-9_]{2,25})$/);
     if (tw) return { platform: 'twitch', channel: tw[1] };
     const yt = text.match(/^(?:https?:\/\/)?(?:www\.)?youtube\.com\/(channel\/UC[a-z0-9_-]{10,}|@[a-z0-9_.-]{1,40})$/i);
     if (yt) {
@@ -29,9 +33,9 @@ function parseInput(raw) {
             ? { platform: 'youtube', channel: seg.slice(8) }
             : { platform: 'youtube', channel: seg.slice(1), handle: true };
     }
-    if (/^uc[a-z0-9_-]{10,}$/.test(text)) return { platform: 'youtube', channel: text };
-    if (/^[a-z0-9_]{2,25}$/.test(text)) return { platform: 'twitch', channel: text };
-    if (/^@?[a-z0-9_.-]{1,40}$/.test(text)) return { platform: 'youtube', channel: text.replace(/^@/, ''), handle: true };
+    if (/^UC[a-z0-9_-]{10,}$/i.test(text)) return { platform: 'youtube', channel: text };
+    if (/^[a-z0-9_]{2,25}$/i.test(text)) return { platform: 'twitch', channel: text.toLowerCase() };
+    if (/^@?[a-z0-9_.-]{1,40}$/i.test(text)) return { platform: 'youtube', channel: text.replace(/^@/, ''), handle: true };
     return null;
 }
 
@@ -65,7 +69,7 @@ module.exports = {
 
         if (sub === 'list') {
             const rows = watch.listFor(ctx.guild.id);
-            if (!rows.length) return ctx.reply(`No streamers followed here yet — \`${ctx.config.prefix}watch add <channel>\`.`);
+            if (!rows.length) return ctx.reply(`No streamers followed here yet — \`${ctx.prefix}watch add <channel>\`.`);
             // Up to MAX_WATCHERS rows: a long list must not blow the 2000-char
             // message cap (Discord would reject the whole reply).
             return ctx.reply(clip(
@@ -95,18 +99,28 @@ module.exports = {
 
             // Prefix usage promises `watch add <channel> [#announce-channel]`:
             // honour a <#id> mention (or bare snowflake) in the extra args
-            // instead of silently announcing in the invoking channel.
-            let channel = ctx.option('announce_in') ?? ctx.channel;
-            if (!ctx.isSlash) {
+            // instead of silently announcing in the invoking channel. Slash
+            // channel options arrive through ctx.option() as the picked ID
+            // (the resolved object lives on the interaction, not the value),
+            // so resolve that id back to a channel here — storing the raw
+            // id made every announce lookup miss and the next load() drop
+            // the entry.
+            let channel = ctx.channel;
+            let announceId = null;
+            if (ctx.isSlash) {
+                const value = ctx.option('announce_in');
+                if (value) announceId = String(value.id ?? value);
+            } else {
                 const mention = ctx.args.slice(2).find(a => /^<#(\d{17,20})>$/.test(a) || /^\d{17,20}$/.test(a));
-                if (mention) {
-                    const id = mention.match(/\d{17,20}/)[0];
-                    const target = ctx.guild.channels.cache.get(id);
-                    if (!target || typeof target.send !== 'function') {
-                        return ctx.reply('❌ That announce channel was not found in this server.', { ephemeral: true });
-                    }
-                    channel = target;
+                if (mention) announceId = mention.match(/\d{17,20}/)[0];
+            }
+            if (announceId) {
+                const target = ctx.guild.channels.cache.get(announceId)
+                    ?? (await ctx.guild.channels.fetch(announceId).catch(() => null));
+                if (!target || typeof target.send !== 'function') {
+                    return ctx.reply('❌ That announce channel was not found in this server.', { ephemeral: true });
                 }
+                channel = target;
             }
             const result = watch.add({
                 platform: parsed.platform,

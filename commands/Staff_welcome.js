@@ -3,6 +3,14 @@ const settings = require('../lib/guildSettings');
 const lifecycle = require('../Event_listeners/guildLifecycle');
 
 /**
+ * The plain-text grammar for welcome messages, shared with the web portal
+ * (web/portal.js): a stored value with @, <, a link, or a control char would
+ * 400 every later portal save of unrelated guild fields, so both surfaces
+ * refuse it at set time. {member} {guild} {count} {prefix} stay available.
+ */
+const WELCOME_TEXT_RE = /[\r<@]|https?:/i;
+
+/**
  * Configure the join welcome and auto-role (Event_listeners/guildLifecycle).
  *
  *   welcome show                     - current config
@@ -47,7 +55,7 @@ module.exports = {
             `• Channel: ${current.welcomeChannelId ? `<#${current.welcomeChannelId}>` : 'off'}\n` +
             `• Message: ${current.welcomeMessage ? `\`${current.welcomeMessage}\`` : 'default'}\n` +
             `• Auto-roles: ${current.autoRoleIds?.length ? current.autoRoleIds.map(r => `<@&${r}>`).join(' ') : 'none'}\n` +
-            `Placeholders: \`{member} {guild} {count}\``,
+            `Placeholders: \`{member} {guild} {count} {prefix}\``,
             { ephemeral: true },
         );
 
@@ -75,6 +83,12 @@ module.exports = {
             if (!template || /^(off|default|reset)$/i.test(template)) {
                 settings.patch(guildId, { welcomeMessage: null });
                 return ctx.reply(`👋 Back to the default text:\n\`${lifecycle.DEFAULT_WELCOME}\``, { ephemeral: true });
+            }
+            // Same grammar the portal enforces: a stored value with @ or a
+            // link 400s every later portal save of unrelated fields, so the
+            // rule is applied here too instead of only at render time.
+            if (WELCOME_TEXT_RE.test(template)) {
+                return ctx.reply('❌ Welcome text must be plain — no <, @, or links ({member} {guild} {count} {prefix} allowed).', { ephemeral: true });
             }
             settings.patch(guildId, { welcomeMessage: template.slice(0, 400) });
             return ctx.reply(`👋 Welcome text set to:\n\`${template.slice(0, 400)}\``, { ephemeral: true });
@@ -104,4 +118,5 @@ module.exports = {
 
         return ctx.reply('Usage: `welcome <show|channel|message|roles> [...]`', { ephemeral: true });
     },
+    WELCOME_TEXT_RE,
 };

@@ -26,8 +26,21 @@ function send(queue, payload) {
 module.exports = function setupMusicEvents(distube, deps = {}) {
     const config = deps.config ?? {};
 
+    // distube 5.2.3 stores emitNewSongOnly (bot.js sets it) but never reads
+    // it: handleSongFinish re-emits playSong on every repeat loop, so
+    // `repeat song` re-announced, re-counted history and inflated the
+    // autoplay MAX_CHAIN brake once per cycle. A repeat loop is the only
+    // path that replays the SAME Song instance (repeat mode 1 keeps songs[0]
+    // untouched; a one-song repeat-all push/shift reuses it), while every
+    // other start — new play, addSong, jump, queue resume — carries a
+    // different one, so instance identity is the repeat signal.
+    const lastPlayed = new Map(); // guildId -> last announced Song instance
+
     distube
         .on('playSong', (queue, song) => {
+            const isRepeatLoop = lastPlayed.get(queue.id) === song;
+            lastPlayed.set(queue.id, song);
+            if (isRepeatLoop) return; // already announced when it first started
             autoplay.recordPlay(queue.id, song);
             history.recordPlay(queue, song);
             send(queue, {
@@ -91,6 +104,21 @@ module.exports = function setupMusicEvents(distube, deps = {}) {
                     textChannel: queue.textChannel,
                 });
                 if (next) {
+                    // The radio-mix resolve above can take up to 120 s, and
+                    // an explicit !leave/!stop (or a dropped connection)
+                    // during that window must not be answered with a rejoin:
+                    // distube.play() recreates a queue from whatever channel
+                    // it is handed, so the bot would walk back into the
+                    // channel the user just sent it out of. By the time the
+                    // resolve lands the captured queue is always already
+                    // removed (handleSongFinish removes it right after
+                    // emitting finish), so the live signals are the voice
+                    // connection state and where the bot currently sits.
+                    const status = queue.voice?.connection?.state?.status;
+                    if (status === 'destroyed' || !queue.voiceChannel) {
+                        console.warn(`[autoplay] guild ${guildId}: voice connection gone (${status ?? 'no voice channel'}) — not rejoining after an explicit leave/stop.`);
+                        return;
+                    }
                     try {
                         await distube.play(queue.voiceChannel, next, {
                             member: null,
@@ -134,6 +162,7 @@ module.exports = function setupMusicEvents(distube, deps = {}) {
         // "the room emptied out" is handled by Event_listeners/voiceIdle.js.
         .on('disconnect', queue => {
             history.recordAbandon(queue); // stop() mid-song = skipped
+            lastPlayed.delete(queue.id); // a fresh queue re-announces from scratch
             // A queue that ended on purpose must not come back after a
             // restart; unless the bot itself is going down (snapshot wins).
             if (!queueResume.isShuttingDown()) queueResume.forget(queue.id);

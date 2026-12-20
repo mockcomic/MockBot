@@ -45,7 +45,11 @@ module.exports = {
         let text = null;
         let hit = null;
         try {
-            const results = await genius.search(search, { limit: 1 });
+            // genius-lyrics v4 hangs the search off the songs client — the
+            // Client itself has no .search() (every lyrics call died with a
+            // TypeError before this). No limit option exists: per_page=5 is
+            // hardcoded, and the top hit is what we want.
+            const results = await genius.songs.search(search);
             hit = results?.[0] ?? null;
             if (hit) text = await hit.lyrics();
         } catch (err) {

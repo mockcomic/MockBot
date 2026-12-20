@@ -1,4 +1,7 @@
-const { SlashCommandBuilder, EmbedBuilder, PermissionFlagsBits, ChannelType } = require('discord.js');
+const {
+    SlashCommandBuilder, EmbedBuilder, PermissionFlagsBits, ChannelType,
+    ActionRowBuilder, StringSelectMenuBuilder, StringSelectMenuOptionBuilder,
+} = require('discord.js');
 const store = require('../lib/reactionRolesStore');
 const { COLOR, mdTitle } = require('../lib/musicFormat');
 
@@ -87,29 +90,39 @@ module.exports = {
         // Native multi-select alongside the reactions: same roles, same rules,
         // but no custom-emoji fragility and it works on mobile keyboards.
         // The menu's own row is kept separately so a missing emoji still
-        // leaves a usable select (max 25 rows).
-        const chosen = rr.roles
-            .map(entry => (entry.roleId && ctx.guild.roles.cache.get(entry.roleId))
-                ?? ctx.guild.roles.cache.find(r => r.name === entry.name))
-            .filter(Boolean)
-            .slice(0, 25);
+        // leaves a usable select. Two config entries can resolve to the same
+        // role, and a duplicate option value makes Discord reject the whole
+        // menu (400), so dedupe by id; 25 options is Discord's per-select cap.
+        const chosen = [];
+        const seenRoles = new Set();
+        for (const entry of rr.roles) {
+            const role = (entry.roleId && ctx.guild.roles.cache.get(entry.roleId))
+                ?? ctx.guild.roles.cache.find(r => r.name === entry.name);
+            if (!role || seenRoles.has(role.id)) continue;
+            seenRoles.add(role.id);
+            chosen.push(role);
+            if (chosen.length === 25) break;
+        }
 
         let sent;
         try {
+            // A select is only valid inside an action row, and builders emit
+            // the snake_case payload the API expects — a raw top-level object
+            // with camelCase customId gets a 400 (same pattern as
+            // lib/searchPicker.js's play picker).
             sent = await target.send({
                 embeds: [embed],
-                components: chosen.length ? [{
-                    type: 3,
-                    customId: 'mb:rr',
-                    placeholder: 'Choose your roles',
-                    min_values: 0,
-                    max_values: chosen.length,
-                    options: chosen.map(role => ({
-                        label: role.name.slice(0, 100),
-                        value: role.id,
-                        description: `roleId ${role.id}`.slice(0, 100),
-                    })),
-                }] : [],
+                components: chosen.length ? [new ActionRowBuilder().addComponents(
+                    new StringSelectMenuBuilder()
+                        .setCustomId('mb:rr')
+                        .setPlaceholder('Choose your roles')
+                        .setMinValues(0)
+                        .setMaxValues(chosen.length)
+                        .addOptions(chosen.map(role => new StringSelectMenuOptionBuilder()
+                            .setValue(role.id)
+                            .setLabel(role.name.slice(0, 100))
+                            .setDescription(`roleId ${role.id}`.slice(0, 100)))),
+                )] : [],
             });
         } catch (err) {
             return ctx.reply(`❌ Could not post in ${target}: ${err.message}`);
@@ -121,10 +134,13 @@ module.exports = {
             roleIds: chosen.map(r => r.id),
         });
 
+        // Reacts in parallel: each one is a REST call, and ten-plus
+        // sequential reacts can push the final reply past the slash 3s
+        // window ("Unknown interaction"). Order does not matter.
         const failed = [];
-        for (const entry of rr.roles) {
-            await sent.react(entry.emoji).catch(err => failed.push(`${entry.emoji} (${err.message})`));
-        }
+        await Promise.all(rr.roles.map(entry =>
+            sent.react(entry.emoji).catch(err => failed.push(`${entry.emoji} (${err.message})`)),
+        ));
 
         const notes = [
             missing.length ? `⚠️ Unresolved roles: ${missing.join(', ')} — check the names or set \`roleId\`.` : '',

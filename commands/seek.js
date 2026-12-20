@@ -28,7 +28,7 @@ module.exports = {
 
         const seconds = parseTime(ctx.args[0]);
         if (seconds === null) {
-            return ctx.reply(`Usage: \`${ctx.config.prefix}seek <seconds | mm:ss>\` — for example \`${ctx.config.prefix}seek 90\` or \`${ctx.config.prefix}seek 1:30\`.`);
+            return ctx.reply(`Usage: \`${ctx.prefix}seek <seconds | mm:ss>\` — for example \`${ctx.prefix}seek 90\` or \`${ctx.prefix}seek 1:30\`.`);
         }
         if (song.duration && seconds >= song.duration) {
             return ctx.reply(
